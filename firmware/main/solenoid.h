@@ -11,7 +11,7 @@ extern "C" {
 typedef void (*solenoid_timeout_cb_t)(void *user_ctx);
 
 /**
- * Initialize GPIO5 (D3) LEDC PWM driver at 1.5 kHz, 10-bit resolution,
+ * Initialize GPIO21 (D3 on XIAO ESP32-C6) LEDC PWM driver at 1.5 kHz, 10-bit resolution,
  * guaranteed LOW on boot.
  */
 esp_err_t solenoid_init(void);

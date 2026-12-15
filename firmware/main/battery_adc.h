@@ -7,7 +7,7 @@ extern "C" {
 #endif
 
 /**
- * Initialize calibrated ADC1 Channel 2 (GPIO2 / D0 / A0) for 3S LiPo sensing.
+ * Initialize calibrated ADC1 Channel 0 (GPIO0 / D0 / A0 on XIAO ESP32-C6) for 3S LiPo sensing.
  */
 esp_err_t battery_adc_init(void);
 

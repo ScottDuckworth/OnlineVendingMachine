@@ -1,6 +1,6 @@
 # QR-Activated Battery Vending Controller
 
-A complete, battery-powered, QR-code-activated vending machine controller built on a **Seeed Studio XIAO ESP32-C3**, **Cloudflare Workers + SQLite Durable Objects**, **Stripe Payment Links & Webhooks**, and **ntfy.sh** alerts.
+A complete, battery-powered, QR-code-activated vending machine controller built on a **Seeed Studio XIAO ESP32-C6** (with Wi-Fi 6 Target Wake Time), **Cloudflare Workers + SQLite Durable Objects**, **Stripe Payment Links & Webhooks**, and **ntfy.sh** alerts.
 
 Customers scan a static QR code on the machine, pay via Stripe, and turn the handle to dispense. If the machine is offline, busy, low on battery, or the customer doesn't turn the handle within 60 seconds, the system either blocks payment upfront or issues an **automatic Stripe refund** and sends you a push notification.
 
@@ -68,7 +68,7 @@ Click the button below to deploy the `cloud/` Worker to your free Cloudflare acc
 
 | Secret Name | Value |
 | :--- | :--- |
-| `DEVICE_AUTH_TOKEN` | A long random password you invent (must match the token flashed to the ESP32-C3) |
+| `DEVICE_AUTH_TOKEN` | A long random password you invent (must match the token configured on the ESP32-C6) |
 | `STRIPE_SECRET_KEY` | Your Stripe Secret Key (`sk_live_...` or `sk_test_...`) |
 | `STRIPE_WEBHOOK_SECRET` | Your Stripe Webhook Signing Secret (`whsec_...`) |
 | `STRIPE_PAYMENT_LINK` | Your Stripe Payment Link (`https://buy.stripe.com/...`) |
@@ -83,7 +83,7 @@ Click the button below to deploy the `cloud/` Worker to your free Cloudflare acc
 
 You do not need a computer or app to configure Wi-Fi or your Cloudflare settings on the machine:
 
-1. Power on the vending controller. On a fresh board (or anytime you hold the XIAO ESP32-C3's **BOOT** button for 2 seconds while powering on/resetting), it broadcasts a temporary setup Wi-Fi network named **`VendingSetup-XXXX`**.
+1. Power on the vending controller. On a fresh board (or anytime you hold the XIAO ESP32-C6's **BOOT** button for 2 seconds while powering on/resetting), it broadcasts a temporary setup Wi-Fi network named **`VendingSetup-XXXX`**.
 2. Join **`VendingSetup-XXXX`** from any iPhone or Android phone. A setup page will pop up automatically (if not, open `http://192.168.4.1` in your browser).
 3. Enter:
    - Your **2.4 GHz Wi-Fi Network Name** and **Password**
@@ -118,11 +118,11 @@ You do not need a computer or app to configure Wi-Fi or your Cloudflare settings
 ├── README.md        # This operator handoff guide
 ├── SPEC.md          # Complete technical specification
 ├── cloud/           # Cloudflare Worker + SQLite Durable Object (TypeScript + Vitest)
-└── firmware/        # ESP-IDF v5.x firmware for Seeed Studio XIAO ESP32-C3 (C)
+└── firmware/        # ESP-IDF v5.x firmware for Seeed Studio XIAO ESP32-C6 (C)
 ```
 
 - **Cloud development & tests:** See `cloud/package.json` (`npm install && npm test`).
-- **ESP32-C3 firmware build & flash:** See [`firmware/README.md`](firmware/README.md).
+- **ESP32-C6 firmware build & flash:** See [`firmware/README.md`](firmware/README.md).
 
 ---
 
@@ -163,4 +163,4 @@ The Worker includes a gated `POST /test/unlock/:deviceId` route that bypasses St
 
 ### Option 3: Firmware-Only Serial Monitoring
 
-Connect the XIAO ESP32-C3 via USB-C and run `idf.py -p COMx monitor` from `firmware/` to watch live logs for Wi-Fi connection, SNTP sync, battery ADC readings, WebSocket heartbeats, solenoid pull-in/hold PWM transitions, and Hall sensor arm/trigger events.
+Connect the XIAO ESP32-C6 via USB-C and run `idf.py -p COMx monitor` from `firmware/` to watch live logs for Wi-Fi connection, Wi-Fi 6 iTWT negotiation, SNTP sync, battery ADC readings, WebSocket heartbeats, solenoid pull-in/hold PWM transitions, and Hall sensor arm/trigger events.

@@ -7,8 +7,8 @@
 #include "esp_timer.h"
 #include "sdkconfig.h"
 
-#define HALL_VCC_GPIO           GPIO_NUM_6 /* D4 on XIAO ESP32-C3 */
-#define HALL_OUT_GPIO           GPIO_NUM_7 /* D5 on XIAO ESP32-C3 */
+#define HALL_VCC_GPIO           GPIO_NUM_22 /* D4 on XIAO ESP32-C6 */
+#define HALL_OUT_GPIO           GPIO_NUM_23 /* D5 on XIAO ESP32-C6 */
 
 #define HALL_POLL_PERIOD_MS     10U
 #define HALL_STABILIZE_MS       10U

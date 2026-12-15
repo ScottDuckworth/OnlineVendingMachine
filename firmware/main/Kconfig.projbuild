@@ -57,4 +57,47 @@ menu "QR Vending Controller Configuration"
                 Immediately arm and trigger once MAGNET_DETECTED >= 30 ms.
     endchoice
 
+    config VENDING_ITWT_ENABLE
+        bool "Enable Wi-Fi 6 Individual Target Wake Time (iTWT)"
+        default y
+        help
+            Negotiate a Wi-Fi 6 iTWT wake schedule with 802.11ax APs to reduce
+            idle current to ~0.5-1.0 mA. Falls back gracefully to standard
+            WIFI_PS_MIN_MODEM light sleep on non-Wi-Fi-6 APs.
+
+    config VENDING_ITWT_WAKE_INVL_EXPN
+        int "iTWT Wake Interval Exponent (0-31)"
+        depends on VENDING_ITWT_ENABLE
+        default 10
+        range 0 31
+        help
+            Wake interval = mantissa * 2^(exponent) microseconds.
+            Default: 2048 * 2^10 us = ~2.10 seconds.
+
+    config VENDING_ITWT_WAKE_INVL_MANT
+        int "iTWT Wake Interval Mantissa (1-65535)"
+        depends on VENDING_ITWT_ENABLE
+        default 2048
+        range 1 65535
+        help
+            Wake interval = mantissa * 2^(exponent) microseconds.
+            Default: 2048 * 2^10 us = ~2.10 seconds (well inside 10s ACK timeout).
+
+    config VENDING_ITWT_MIN_WAKE_DURA
+        int "iTWT Minimum Wake Duration (units of 256 us, 1-255)"
+        depends on VENDING_ITWT_ENABLE
+        default 255
+        range 1 255
+        help
+            Nominal minimum wake duration per TWT service period in units of 256 us.
+            Default: 255 (~65.3 ms).
+
+    config VENDING_USE_EXTERNAL_ANTENNA
+        bool "Use External U.FL Antenna (XIAO ESP32-C6)"
+        default n
+        help
+            Enable to route the XIAO ESP32-C6 RF switch (GPIO14 HIGH) to the
+            external U.FL antenna connector. Leave disabled for the built-in
+            ceramic antenna (GPIO14 LOW).
+
 endmenu

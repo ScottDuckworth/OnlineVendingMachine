@@ -9,9 +9,9 @@ extern "C" {
 typedef void (*hall_rotation_cb_t)(void *user_ctx);
 
 /**
- * Initialize Hall effect sensor GPIOs:
- * - GPIO6 (D4): Switched VCC power gate (LOW during sleep for 0 uA draw)
- * - GPIO7 (D5): Hall OUT input with internal pull-up (active LOW when magnet present)
+ * Initialize Hall effect sensor GPIOs (XIAO ESP32-C6):
+ * - GPIO22 (D4): Switched VCC power gate (LOW during sleep for 0 uA draw)
+ * - GPIO23 (D5): Hall OUT input with internal pull-up (active LOW when magnet present)
  */
 esp_err_t hall_sensor_init(void);
 

@@ -182,6 +182,9 @@ static void post_dispense_result_timer_cb(void *arg)
         snprintf(tel, sizeof(tel), "{\"type\":\"telemetry\",\"vbat\":%.2f}", (double)rounded);
         ws_send_text(tel);
     }
+
+    /* Resume Wi-Fi 6 iTWT immediately after result + telemetry have been sent */
+    vending_itwt_suspend(1);
 }
 
 static void finish_dispense(bool dispensed)
@@ -240,6 +243,9 @@ static void handle_unlock_command(const char *event_id, uint32_t timeout_ms)
     s_dispense_active = true;
     snprintf(s_active_event_id, sizeof(s_active_event_id), "%s", event_id);
     xSemaphoreGive(s_lock);
+
+    /* Suspend iTWT for the dispense window so ACK and result send without TWT delay */
+    vending_itwt_suspend(timeout_ms + 5000U);
 
     esp_err_t err = hall_sensor_start(on_hall_rotation, NULL);
     if (err != ESP_OK) {

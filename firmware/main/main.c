@@ -11,6 +11,9 @@
 #include "esp_netif_sntp.h"
 #include "esp_pm.h"
 #include "esp_wifi.h"
+#if CONFIG_SOC_WIFI_HE_SUPPORT
+#include "esp_wifi_he.h"
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "hall_sensor.h"
@@ -20,12 +23,81 @@
 #include "ws_client.h"
 
 #define WIFI_CONNECTED_BIT   BIT0
-#define SETUP_BUTTON_GPIO    GPIO_NUM_9 /* On-board BOOT button on XIAO ESP32-C3 (active LOW) */
+#define SETUP_BUTTON_GPIO    GPIO_NUM_9  /* On-board BOOT button on XIAO ESP32-C6 (active LOW) */
 #define SETUP_HOLD_MS        2000
+#define RF_SWITCH_EN_GPIO    GPIO_NUM_3  /* XIAO ESP32-C6 RF switch power enable (LOW = enabled) */
+#define RF_ANT_SELECT_GPIO   GPIO_NUM_14 /* XIAO ESP32-C6 antenna select (LOW = internal, HIGH = U.FL) */
 
 static const char *TAG = "vending_main";
 
 static EventGroupHandle_t s_wifi_event_group = NULL;
+
+#if CONFIG_SOC_WIFI_HE_SUPPORT && CONFIG_VENDING_ITWT_ENABLE
+static bool s_itwt_active = false;
+static uint8_t s_itwt_flow_id = 0;
+
+static void start_itwt_negotiation(void)
+{
+    wifi_itwt_setup_config_t twt_cfg = {
+        .setup_cmd = TWT_REQUEST,
+        .trigger = 1,
+        .flow_type = 0, /* 0: Announced iTWT */
+        .flow_id = 0,
+        .wake_invl_expn = CONFIG_VENDING_ITWT_WAKE_INVL_EXPN,
+        .wake_duration_unit = 0, /* 0: units of 256 us */
+        .min_wake_dura = CONFIG_VENDING_ITWT_MIN_WAKE_DURA,
+        .wake_invl_mant = CONFIG_VENDING_ITWT_WAKE_INVL_MANT,
+        .twt_id = 1,
+        .timeout_time_ms = 5000,
+    };
+
+    esp_err_t err = esp_wifi_sta_itwt_setup(&twt_cfg);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Wi-Fi 6 iTWT setup request unavailable (%s); using WIFI_PS_MIN_MODEM fallback",
+                 esp_err_to_name(err));
+    } else {
+        uint64_t interval_us = (uint64_t)twt_cfg.wake_invl_mant << twt_cfg.wake_invl_expn;
+        ESP_LOGI(TAG, "Requested Wi-Fi 6 iTWT (interval=%" PRIu64 " ms, min_wake=%u ms)",
+                 interval_us / 1000ULL, (unsigned)((twt_cfg.min_wake_dura * 256U) / 1000U));
+    }
+}
+#endif
+
+void vending_itwt_suspend(uint32_t duration_ms)
+{
+#if CONFIG_SOC_WIFI_HE_SUPPORT && CONFIG_VENDING_ITWT_ENABLE
+    if (!s_itwt_active) {
+        return;
+    }
+    esp_err_t err = esp_wifi_sta_itwt_suspend(s_itwt_flow_id, (int)duration_ms);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "esp_wifi_sta_itwt_suspend(%" PRIu32 " ms) failed: %s",
+                 duration_ms, esp_err_to_name(err));
+    }
+#else
+    (void)duration_ms;
+#endif
+}
+
+static void init_xiao_c6_rf_switch(void)
+{
+    gpio_config_t rf_cfg = {
+        .pin_bit_mask = (1ULL << RF_SWITCH_EN_GPIO) | (1ULL << RF_ANT_SELECT_GPIO),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&rf_cfg));
+    gpio_set_level(RF_SWITCH_EN_GPIO, 0); /* Enable RF switch */
+#if CONFIG_VENDING_USE_EXTERNAL_ANTENNA
+    gpio_set_level(RF_ANT_SELECT_GPIO, 1); /* External U.FL antenna */
+    ESP_LOGI(TAG, "XIAO ESP32-C6 RF switch enabled (external U.FL antenna)");
+#else
+    gpio_set_level(RF_ANT_SELECT_GPIO, 0); /* Internal ceramic antenna */
+    ESP_LOGI(TAG, "XIAO ESP32-C6 RF switch enabled (internal ceramic antenna)");
+#endif
+}
 
 static bool boot_button_held_for_setup(void)
 {
@@ -60,12 +132,41 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
         esp_wifi_connect();
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
         ESP_LOGW(TAG, "Wi-Fi disconnected — reconnecting");
+#if CONFIG_SOC_WIFI_HE_SUPPORT && CONFIG_VENDING_ITWT_ENABLE
+        s_itwt_active = false;
+#endif
         xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
         esp_wifi_connect();
+#if CONFIG_SOC_WIFI_HE_SUPPORT && CONFIG_VENDING_ITWT_ENABLE
+    } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_ITWT_SETUP) {
+        wifi_event_sta_itwt_setup_t *setup = (wifi_event_sta_itwt_setup_t *)event_data;
+        if (setup->status == 1) {
+            s_itwt_active = true;
+            s_itwt_flow_id = setup->config.flow_id;
+            uint64_t interval_us = (uint64_t)setup->config.wake_invl_mant << setup->config.wake_invl_expn;
+            ESP_LOGI(TAG, "Wi-Fi 6 iTWT active (flow_id=%u, interval=%" PRIu64 " ms)",
+                     s_itwt_flow_id, interval_us / 1000ULL);
+        } else {
+            s_itwt_active = false;
+            ESP_LOGW(TAG, "Wi-Fi 6 iTWT rejected/unsupported (status=%d, reason=%u); falling back to WIFI_PS_MIN_MODEM",
+                     (int)setup->status, (unsigned)setup->reason);
+        }
+    } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_ITWT_TEARDOWN) {
+        wifi_event_sta_itwt_teardown_t *td = (wifi_event_sta_itwt_teardown_t *)event_data;
+        s_itwt_active = false;
+        ESP_LOGW(TAG, "Wi-Fi 6 iTWT torn down (flow_id=%u, status=%d)", td->flow_id, (int)td->status);
+    } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_ITWT_SUSPEND) {
+        wifi_event_sta_itwt_suspend_t *susp = (wifi_event_sta_itwt_suspend_t *)event_data;
+        ESP_LOGD(TAG, "Wi-Fi 6 iTWT suspend event (status=%d, bitmap=0x%02x)",
+                 (int)susp->status, susp->flow_id_bitmap);
+#endif
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
         ESP_LOGI(TAG, "Got IP: " IPSTR, IP2STR(&event->ip_info.ip));
         xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
+#if CONFIG_SOC_WIFI_HE_SUPPORT && CONFIG_VENDING_ITWT_ENABLE
+        start_itwt_negotiation();
+#endif
     }
 }
 
@@ -141,7 +242,8 @@ static void init_sntp(void)
 
 void app_main(void)
 {
-    /* 1. Initialize hardware outputs LOW immediately on boot */
+    /* 1. Initialize hardware outputs LOW immediately on boot + XIAO ESP32-C6 RF switch */
+    init_xiao_c6_rf_switch();
     ESP_ERROR_CHECK(solenoid_init());
     ESP_ERROR_CHECK(hall_sensor_init());
     ESP_ERROR_CHECK(battery_adc_init());

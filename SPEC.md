@@ -8,7 +8,7 @@ Below is a complete, self-contained specification you can save as `SPEC.md` (or 
 ## 1. Objective & Architecture Overview
 Build a complete, production-ready monorepo containing all software for a battery-powered, QR-code-activated gumball-style vending machine.
 
-- **Hardware:** Seeed Studio XIAO ESP32-C3 powered by a 3S LiPo battery (9.9V–12.6V) via a 3.3V PFM buck regulator, driving a 12V solenoid (via a D4184 MOSFET module) and a switched Hall effect handle-rotation sensor.
+- **Hardware:** Seeed Studio XIAO ESP32-C6 powered by a 3S LiPo battery (9.9V–12.6V) via a 3.3V PFM buck regulator, driving a 12V solenoid (via a D4184 MOSFET module) and a switched Hall effect handle-rotation sensor. Leverages **Wi-Fi 6 (802.11ax) Individual Target Wake Time (iTWT)** for extended battery life.
 - **Cloud Backend:** Single-service **Cloudflare Workers + SQLite-backed Durable Objects** (Free Tier) using the WebSocket Hibernation API.
 - **Payments:** **Stripe Payment Links** + signed **Stripe Webhooks** + **Stripe Refunds API** for automatic refunds on failure or timeout.
 - **Notifications:** **ntfy.sh** push notifications for low battery, offline alerts, and automatic refunds.
@@ -34,13 +34,16 @@ Create a single Git repository with the following layout:
 │   │   ├── notify.ts          # ntfy.sh push notification helper
 │   │   └── html.ts            # Mobile-friendly HTML pages (Out of Service, In Use, Status)
 │   └── test/                  # Vitest unit tests (Stripe sig, DO state machine, timeouts)
-└── firmware/                  # ESP-IDF v5.x project (C/C++) for Seeed Studio XIAO ESP32-C3
+└── firmware/                  # ESP-IDF v5.x project (C/C++) for Seeed Studio XIAO ESP32-C6
     ├── CMakeLists.txt
-    ├── sdkconfig.defaults     # Tickless idle, DFS, PM, Wi-Fi light sleep defaults
+    ├── sdkconfig.defaults     # Tickless idle, DFS, PM, Wi-Fi 6 iTWT & light sleep defaults
     ├── main/
     │   ├── CMakeLists.txt
-    │   ├── Kconfig.projbuild  # Menuconfig options for Wi-Fi, WSS URL, Device ID, Auth Token
-    │   ├── main.c             # App entry, Wi-Fi + SNTP + PM init
+    │   ├── idf_component.yml  # Managed component: espressif/esp_websocket_client
+    │   ├── Kconfig.projbuild  # Menuconfig defaults (Wi-Fi, WSS URL, Device ID, Token, iTWT, Hall, ADC, Antenna)
+    │   ├── main.c             # App entry, Wi-Fi 6 + iTWT + SNTP + PM init, captive portal trigger
+    │   ├── device_config.c/.h # NVS runtime configuration storage (with Kconfig fallback)
+    │   ├── captive_portal.c/.h# Temporary SoftAP + DNS captive portal for phone setup
     │   ├── ws_client.c/.h     # esp_websocket_client, auto-reconnect, ping, JSON protocol
     │   ├── solenoid.c/.h      # LEDC PWM hit-and-hold driver + 60s hardware safety timer
     │   ├── hall_sensor.c/.h   # Switched VCC + leave-then-return rotation state machine
@@ -168,49 +171,63 @@ Create a single Git repository with the following layout:
 
 ## 5. Component 2: Firmware (`firmware/`)
 
-### Target & Pinout (Seeed Studio XIAO ESP32-C3)
+### Target & Pinout (Seeed Studio XIAO ESP32-C6)
 
-Avoid boot-strapping pins (`GPIO8`, `GPIO9`).
+Avoid boot-strapping pins (`GPIO4`, `GPIO5`, `GPIO8`, `GPIO9`, `GPIO15`) for external peripherals. (The on-board `BOOT` button on `GPIO9` is only read as an input at startup to enter Wi-Fi setup mode.)
 
-* **`GPIO2` (`D0`/`A0`)**: Battery ADC input (470 kΩ to `VBAT+`, 100 kΩ + 100 nF to `GND`; divider ratio = `5.7`).
-* **`GPIO5` (`D3`)**: Solenoid MOSFET PWM/TRIG output (active HIGH, initialized LOW on boot).
-* **`GPIO6` (`D4`)**: Hall effect sensor `VCC` power-gate (driven HIGH only during active unlock; LOW during sleep for 0 µA draw).
-* **`GPIO7` (`D5`)**: Hall effect sensor `OUT` (`GPIO_PULLUP_ENABLE`, active LOW when magnet detected).
+* **`GPIO0` (`D0`/`A0`, `ADC1_CH0`)**: Battery ADC input (470 kΩ to `VBAT+`, 100 kΩ + 100 nF to `GND`; divider ratio = `5.7`).
+* **`GPIO21` (`D3`)**: Solenoid MOSFET PWM/TRIG output (active HIGH, initialized LOW on boot).
+* **`GPIO22` (`D4`)**: Hall effect sensor `VCC` power-gate (driven HIGH only during active unlock; LOW during sleep for 0 µA draw).
+* **`GPIO23` (`D5`)**: Hall effect sensor `OUT` (`GPIO_PULLUP_ENABLE`, active LOW when magnet detected).
+* **`GPIO3` & `GPIO14` (On-board RF Switch)**: Enable RF switch (`GPIO3` LOW) and select internal ceramic antenna (`GPIO14` LOW, default) or external U.FL antenna (`GPIO14` HIGH, configurable via `Kconfig`).
 
-### Power Management (`sdkconfig.defaults` + `main.c`)
+### Power Management & Wi-Fi 6 iTWT (`sdkconfig.defaults` + `main.c`)
 
-* Enable `CONFIG_PM_ENABLE=y`, `CONFIG_FREERTOS_USE_TICKLESS_IDLE=y`, `CONFIG_PM_DFS_INIT_AUTO=y`.
-* Configure `esp_pm_config_t` for ESP32-C3 (`max_freq_mhz = 160`, `min_freq_mhz = 40`, `light_sleep_enable = true`).
-* Set Wi-Fi power save to `WIFI_PS_MIN_MODEM` so the chip enters Automatic Light Sleep between DTIM beacons (~3–3.6 mA average).
+* Enable `CONFIG_IDF_TARGET="esp32c6"`, `CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y`, `CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y`.
+* Enable `CONFIG_PM_ENABLE=y`, `CONFIG_FREERTOS_USE_TICKLESS_IDLE=y`, `CONFIG_PM_DFS_INIT_AUTO=y`, and ESP32-C6 Wi-Fi 6 / HE TWT support.
+* Configure `esp_pm_config_t` for ESP32-C6 (`max_freq_mhz = 160`, `min_freq_mhz = 40`, `light_sleep_enable = true`).
+* Set Wi-Fi power save to `WIFI_PS_MIN_MODEM` as the baseline.
+* **Wi-Fi 6 Individual Target Wake Time (iTWT):**
+  * After obtaining an IP on a Wi-Fi 6 (802.11ax) AP, negotiate an iTWT agreement via `esp_wifi_sta_itwt_setup()` (`TWT_REQUEST`, trigger-enabled, announced, flow ID `0`).
+  * Default wake interval: **~2.1 seconds** (`wake_invl_expn = 10`, `wake_invl_mant = 2048`, `min_wake_dura = 255` ≈ 65 ms), configurable in `Kconfig`. This keeps average idle current around ~0.5–1.0 mA while keeping worst-case unlock latency well inside the 10-second Stage 1 ACK window.
+  * Handle `WIFI_EVENT_ITWT_SETUP`, `WIFI_EVENT_ITWT_TEARDOWN`, and `WIFI_EVENT_ITWT_SUSPEND`, and re-negotiate iTWT after Wi-Fi reconnects.
+  * **Graceful fallback:** If connected to a non-Wi-Fi-6 AP or if the AP rejects iTWT, log a warning and continue seamlessly using standard `WIFI_PS_MIN_MODEM` + Automatic Light Sleep.
+  * Optionally suspend iTWT (`esp_wifi_sta_itwt_suspend`) during an active dispense so `ack` and `result` frames transmit immediately with minimal latency.
 * Ensure no busy-wait loops or unnecessary timers keep the CPU awake when idle.
 
 ### Solenoid PWM Hit-and-Hold (`solenoid.c`)
 
 * Use ESP-IDF `ledc` peripheral at **1.5 kHz** (10-bit resolution) for compatibility with optoisolated D4184 modules.
 * On `unlock`:
-1. Drive `GPIO5` to **100% duty cycle for 200 ms** (pull-in).
+1. Drive `GPIO21` to **100% duty cycle for 200 ms** (pull-in).
 2. Drop to **30% duty cycle** (hold).
 3. Start an `esp_timer` one-shot safety timer for `timeout_ms` (default 60,000 ms, hard-capped at 65,000 ms).
 
 
-* On completion or timeout: Set PWM duty to `0`, stop timer, drive `GPIO5` LOW.
+* On completion or timeout: Set PWM duty to `0`, stop timer, drive `GPIO21` LOW.
 
 ### Hall Effect Rotation Detection (`hall_sensor.c`)
 
-* Power on `GPIO6` (`HIGH`), wait 10 ms for sensor stabilization.
+* Power on `GPIO22` (`HIGH`), wait 10 ms for sensor stabilization.
 * Implement a **leave-then-return** state machine (handles a magnet resting at home):
 * If magnet is initially present, require `NO_MAGNET` continuously for >= 100 ms before arming.
 * Once armed, require `MAGNET_DETECTED` continuously for >= 30 ms (debounce) to confirm full handle rotation.
 * Make the mode configurable via `Kconfig` (`HOME_LEAVE_THEN_RETURN` vs `END_OF_TURN_TRIGGER`).
 
 
-* Immediately power off `GPIO6` (`LOW`) once rotation is detected or timeout expires.
+* Immediately power off `GPIO22` (`LOW`) once rotation is detected or timeout expires.
 
 ### Battery Voltage Sensing (`battery_adc.c`)
 
-* Use `esp_adc/adc_oneshot.h` with `adc_cali` curve-fitting calibration (`ADC_ATTEN_DB_12`).
+* Use `esp_adc/adc_oneshot.h` with `adc_cali` curve-fitting calibration (`ADC_ATTEN_DB_12`) on `GPIO0` (`ADC1_CH0`).
 * Average 16 samples and multiply by `5.7` (470k/100k divider, configurable in `Kconfig`).
 * **Rest-only rule:** Never sample while the solenoid is energized. Wait at least 3 seconds after solenoid de-energization before taking the post-dispense voltage reading.
+
+### Runtime Configuration & Wi-Fi Captive Portal (`device_config.c`, `captive_portal.c`)
+
+* Store `wifi_ssid`, `wifi_pass`, `wss_url`, `device_id`, and `auth_token` in NVS flash (`vending_cfg`), with customized `Kconfig` values as optional fallback.
+* If unconfigured or if the on-board `BOOT` button (`GPIO9`) is held for 2 seconds on boot, start a temporary open SoftAP (`VendingSetup-XXXX`) with a DNS captive portal and mobile setup page at `http://192.168.4.1`.
+* On save: persist to NVS and reboot into normal low-power STA + iTWT mode (0 µA portal overhead). On 5-minute inactivity timeout: shut down SoftAP and enter deep sleep to protect the battery.
 
 ### WebSocket Client (`ws_client.c`)
 
@@ -243,6 +260,6 @@ Include a clear, non-technical setup guide covering:
 * Battery hysteresis requires 2 consecutive low readings and resets above 11.5V.
 
 
-2. **Firmware Build:** Ensure `firmware/` is valid ESP-IDF v5.x C code targeting `esp32c3` with zero compiler warnings when built with `idf.py set-target esp32c3 && idf.py build`.
+2. **Firmware Build:** Ensure `firmware/` is valid ESP-IDF v5.x C code targeting `esp32c6` with zero compiler warnings when built with `idf.py set-target esp32c6 && idf.py build`.
 
 ```
