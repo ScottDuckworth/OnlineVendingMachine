@@ -19,6 +19,8 @@
   ],
   "vars": {
     "DEFAULT_DEVICE_ID": "box1"
+    // Optional: set "ENABLE_TEST_UNLOCK": "true" during bench testing to enable
+    // POST /test/unlock/:deviceId (requires Authorization: Bearer <DEVICE_AUTH_TOKEN>).
   }
   // Configure the following secrets via `wrangler secret put <NAME>` or the Cloudflare Dashboard:
   // - DEVICE_AUTH_TOKEN     : Shared Bearer token for ESP32 WebSocket auth

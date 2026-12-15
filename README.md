@@ -106,3 +106,44 @@ Click the button below to deploy the `cloud/` Worker to your free Cloudflare acc
 
 - **Cloud development & tests:** See `cloud/package.json` (`npm install && npm test`).
 - **ESP32-C3 firmware build & flash:** See [`firmware/README.md`](firmware/README.md).
+
+---
+
+## Testing Without Real Payments
+
+You can verify the cloud backend, WebSocket connection, solenoid PWM, Hall effect sensor, and battery telemetry without spending real money using any of the options below.
+
+### Option 1: Direct Test Unlock Endpoint (Fastest for Hardware Testing)
+
+The Worker includes a gated `POST /test/unlock/:deviceId` route that bypasses Stripe completely while exercising the real Durable Object state machine, WebSocket `unlock` → `ack` → `result` flow, solenoid, and Hall sensor. If a test unlock times out, Stripe refunds are skipped and you receive a `[TEST]` notification in `ntfy`.
+
+1. In the Cloudflare Dashboard → **Workers & Pages** → **`qr-vending-controller`** → **Settings** → **Variables and Secrets**, add a plaintext variable:
+   - `ENABLE_TEST_UNLOCK` = `true`
+2. Trigger an unlock using your `DEVICE_AUTH_TOKEN`:
+   - **curl (macOS / Linux / Git Bash):**
+     ```bash
+     curl -X POST \
+       -H "Authorization: Bearer YOUR_DEVICE_AUTH_TOKEN" \
+       https://qr-vending-controller.<your-subdomain>.workers.dev/test/unlock/box1
+     ```
+   - **PowerShell (Windows):**
+     ```powershell
+     Invoke-RestMethod -Method Post `
+       -Headers @{ Authorization = "Bearer YOUR_DEVICE_AUTH_TOKEN" } `
+       -Uri "https://qr-vending-controller.<your-subdomain>.workers.dev/test/unlock/box1"
+     ```
+3. **Important:** Remove `ENABLE_TEST_UNLOCK` (or set it to `false`) once bench testing is complete. When disabled, the route returns `404 Not Found`.
+
+### Option 2: Stripe Test Mode (Full End-to-End Including Refunds)
+
+1. Toggle **Test mode** ON in the [Stripe Dashboard](https://dashboard.stripe.com/).
+2. Create a Test Payment Link and Test Webhook (`checkout.session.completed`), and temporarily set your Cloudflare secrets to the `sk_test_...`, `whsec_...`, and test Payment Link values.
+3. Scan `/pay/box1` and check out with Stripe's test card (`4242 4242 4242 4242`, any future expiry and CVC), or trigger a webhook from the Stripe CLI:
+   ```bash
+   stripe trigger checkout.session.completed
+   ```
+4. Verify both happy-path dispenses and 60-second automatic refunds in the Stripe Test Dashboard.
+
+### Option 3: Firmware-Only Serial Monitoring
+
+Connect the XIAO ESP32-C3 via USB-C and run `idf.py -p COMx monitor` from `firmware/` to watch live logs for Wi-Fi connection, SNTP sync, battery ADC readings, WebSocket heartbeats, solenoid pull-in/hold PWM transitions, and Hall sensor arm/trigger events.

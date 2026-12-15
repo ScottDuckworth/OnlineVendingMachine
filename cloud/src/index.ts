@@ -1,4 +1,8 @@
-import { DeviceDurableObject, type Env } from "./device-do.js";
+import {
+  DeviceDurableObject,
+  TEST_PAYMENT_INTENT,
+  type Env,
+} from "./device-do.js";
 import {
   renderInUsePage,
   renderOutOfServicePage,
@@ -180,6 +184,49 @@ export default {
         status: 200,
         headers: { "Content-Type": "application/json" },
       });
+    }
+
+    // 5. Gated test unlock endpoint: POST /test/unlock/:deviceId
+    if (
+      request.method === "POST" &&
+      segments.length === 3 &&
+      segments[0] === "test" &&
+      segments[1] === "unlock"
+    ) {
+      if (env.ENABLE_TEST_UNLOCK !== "true") {
+        return new Response("Not Found", { status: 404 });
+      }
+
+      const authHeader = request.headers.get("Authorization") ?? "";
+      const expected = env.DEVICE_AUTH_TOKEN ? `Bearer ${env.DEVICE_AUTH_TOKEN}` : "";
+      if (!expected || !constantTimeEqual(authHeader, expected)) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+
+      const deviceId = decodeURIComponent(segments[2]);
+      const eventId = `test_${crypto.randomUUID()}`;
+      const stub = getDeviceStub(env, deviceId);
+      const dispenseRes = await stub.fetch("https://device-do/dispense", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          eventId,
+          paymentIntent: TEST_PAYMENT_INTENT,
+          deviceId,
+        }),
+      });
+      const result = (await dispenseRes.json()) as { status: string };
+
+      return new Response(
+        JSON.stringify({ ok: true, deviceId, eventId, status: result.status }),
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            ...NO_STORE_HEADERS,
+          },
+        }
+      );
     }
 
     return new Response("Not Found", { status: 404 });

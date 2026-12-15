@@ -11,7 +11,10 @@ export interface Env {
   STRIPE_PAYMENT_LINK: string;
   NTFY_TOPIC?: string;
   DEFAULT_DEVICE_ID?: string;
+  ENABLE_TEST_UNLOCK?: string;
 }
+
+export const TEST_PAYMENT_INTENT = "__test__";
 
 export interface SocketAttachment {
   vbat: number | null;
@@ -277,6 +280,20 @@ export class DeviceDurableObject extends DurableObject<Env> {
     reasonCode: string,
     humanReason: string
   ): Promise<void> {
+    if (paymentIntent === TEST_PAYMENT_INTENT) {
+      await sendNotification(
+        this.env.NTFY_TOPIC,
+        `[TEST] ${humanReason} (event ${eventId}). Stripe refund skipped for test unlock.`,
+        {
+          title: "Vending Test Unlock Failed/Timed Out",
+          priority: "default",
+          tags: ["test_tube", "warning"],
+        },
+        this.fetchImpl
+      );
+      return;
+    }
+
     const refund = await createStripeRefund(
       this.env.STRIPE_SECRET_KEY,
       paymentIntent,

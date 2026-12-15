@@ -363,3 +363,69 @@ describe("Battery alert hysteresis", () => {
     expect(ntfyCalls[0].body).toContain("CRITICAL battery");
   });
 });
+
+describe("Gated POST /test/unlock/:deviceId endpoint", () => {
+  it("returns 404 when ENABLE_TEST_UNLOCK is not true", async () => {
+    const { env, connectDevice } = createTestSetup();
+    await connectDevice(11.8);
+
+    const res = await worker.fetch(
+      new Request("https://vending.example.com/test/unlock/box1", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.DEVICE_AUTH_TOKEN}` },
+      }),
+      env,
+      {} as ExecutionContext
+    );
+
+    expect(res.status).toBe(404);
+  });
+
+  it("returns 401 when ENABLE_TEST_UNLOCK is true but Bearer token is invalid", async () => {
+    const { env, connectDevice } = createTestSetup();
+    env.ENABLE_TEST_UNLOCK = "true";
+    await connectDevice(11.8);
+
+    const res = await worker.fetch(
+      new Request("https://vending.example.com/test/unlock/box1", {
+        method: "POST",
+        headers: { Authorization: "Bearer wrong-token" },
+      }),
+      env,
+      {} as ExecutionContext
+    );
+
+    expect(res.status).toBe(401);
+  });
+
+  it("triggers unlock over WebSocket and skips Stripe refund on timeout", async () => {
+    const { env, deviceDo, stripeCalls, ntfyCalls, connectDevice, advanceTime } =
+      createTestSetup();
+    env.ENABLE_TEST_UNLOCK = "true";
+    const ws = await connectDevice(11.8);
+
+    const res = await worker.fetch(
+      new Request("https://vending.example.com/test/unlock/box1", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.DEVICE_AUTH_TOKEN}` },
+      }),
+      env,
+      {} as ExecutionContext
+    );
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { ok: boolean; eventId: string; status: string };
+    expect(body.ok).toBe(true);
+    expect(body.eventId).toMatch(/^test_/);
+    expect(body.status).toBe("pending_ack");
+    expect(ws.sent).toHaveLength(1);
+
+    // Simulate Stage 1 timeout: should notify ntfy.sh but NOT call Stripe Refunds API
+    advanceTime(ACK_TIMEOUT_MS);
+    await deviceDo.alarm();
+
+    expect(stripeCalls).toHaveLength(0);
+    expect(ntfyCalls).toHaveLength(1);
+    expect(ntfyCalls[0].body).toContain("[TEST]");
+  });
+});
