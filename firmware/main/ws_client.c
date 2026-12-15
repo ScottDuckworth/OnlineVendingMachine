@@ -8,6 +8,7 @@
 
 #include "battery_adc.h"
 #include "cJSON.h"
+#include "device_config.h"
 #include "esp_crt_bundle.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -52,8 +53,8 @@ static char s_active_event_id[EVENT_ID_MAX_LEN];
 static char s_pending_result_event_id[EVENT_ID_MAX_LEN];
 static bool s_pending_result_dispensed = false;
 
-static char s_uri_buf[256];
-static char s_header_buf[256];
+static char s_uri_buf[300];
+static char s_header_buf[200];
 
 static bool event_id_seen(const char *id)
 {
@@ -409,10 +410,11 @@ esp_err_t ws_client_start(void)
         return err;
     }
 
+    const device_config_t *cfg = device_config_get();
     snprintf(s_uri_buf, sizeof(s_uri_buf), "%s/ws/%s",
-             CONFIG_VENDING_WSS_URL, CONFIG_VENDING_DEVICE_ID);
+             cfg->wss_url, cfg->device_id);
     snprintf(s_header_buf, sizeof(s_header_buf), "Authorization: Bearer %s\r\n",
-             CONFIG_VENDING_AUTH_TOKEN);
+             cfg->auth_token);
 
     esp_websocket_client_config_t ws_cfg = {
         .uri = s_uri_buf,

@@ -1,6 +1,10 @@
+#include <stdbool.h>
 #include <string.h>
 
 #include "battery_adc.h"
+#include "captive_portal.h"
+#include "device_config.h"
+#include "driver/gpio.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
@@ -15,11 +19,38 @@
 #include "solenoid.h"
 #include "ws_client.h"
 
-#define WIFI_CONNECTED_BIT BIT0
+#define WIFI_CONNECTED_BIT   BIT0
+#define SETUP_BUTTON_GPIO    GPIO_NUM_9 /* On-board BOOT button on XIAO ESP32-C3 (active LOW) */
+#define SETUP_HOLD_MS        2000
 
 static const char *TAG = "vending_main";
 
 static EventGroupHandle_t s_wifi_event_group = NULL;
+
+static bool boot_button_held_for_setup(void)
+{
+    gpio_config_t btn_cfg = {
+        .pin_bit_mask = (1ULL << SETUP_BUTTON_GPIO),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&btn_cfg);
+
+    if (gpio_get_level(SETUP_BUTTON_GPIO) != 0) {
+        return false;
+    }
+
+    ESP_LOGI(TAG, "BOOT button detected — hold 2s to enter Wi-Fi setup portal...");
+    for (int elapsed = 0; elapsed < SETUP_HOLD_MS; elapsed += 50) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+        if (gpio_get_level(SETUP_BUTTON_GPIO) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
 
 static void wifi_event_handler(void *arg, esp_event_base_t event_base,
                                int32_t event_id, void *event_data)
@@ -59,7 +90,7 @@ static void init_power_management(void)
 #endif
 }
 
-static void init_wifi_sta(void)
+static void init_wifi_sta(const device_config_t *dev_cfg)
 {
     s_wifi_event_group = xEventGroupCreate();
 
@@ -76,9 +107,10 @@ static void init_wifi_sta(void)
         IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_event_handler, NULL, NULL));
 
     wifi_config_t wifi_cfg = { 0 };
-    strncpy((char *)wifi_cfg.sta.ssid, CONFIG_VENDING_WIFI_SSID, sizeof(wifi_cfg.sta.ssid) - 1);
-    strncpy((char *)wifi_cfg.sta.password, CONFIG_VENDING_WIFI_PASSWORD, sizeof(wifi_cfg.sta.password) - 1);
-    wifi_cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+    strncpy((char *)wifi_cfg.sta.ssid, dev_cfg->wifi_ssid, sizeof(wifi_cfg.sta.ssid) - 1);
+    strncpy((char *)wifi_cfg.sta.password, dev_cfg->wifi_pass, sizeof(wifi_cfg.sta.password) - 1);
+    wifi_cfg.sta.threshold.authmode =
+        (dev_cfg->wifi_pass[0] != '\0') ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
     wifi_cfg.sta.pmf_cfg.capable = true;
     wifi_cfg.sta.pmf_cfg.required = false;
 
@@ -122,18 +154,28 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(ret);
 
-    /* 3. Enable DFS + Automatic Light Sleep */
+    /* 3. Load runtime config from NVS, or launch Wi-Fi Captive Portal if unconfigured / BOOT held */
+    bool has_config = device_config_load();
+    if (!has_config || boot_button_held_for_setup()) {
+        ESP_LOGI(TAG, "Entering Wi-Fi Captive Portal setup mode");
+        captive_portal_run();
+        return;
+    }
+
+    const device_config_t *dev_cfg = device_config_get();
+
+    /* 4. Enable DFS + Automatic Light Sleep */
     init_power_management();
 
-    /* 4. Connect to Wi-Fi */
-    init_wifi_sta();
-    ESP_LOGI(TAG, "Waiting for Wi-Fi connection...");
+    /* 5. Connect to Wi-Fi */
+    init_wifi_sta(dev_cfg);
+    ESP_LOGI(TAG, "Waiting for Wi-Fi connection (SSID=%s)...", dev_cfg->wifi_ssid);
     xEventGroupWaitBits(s_wifi_event_group, WIFI_CONNECTED_BIT, pdFALSE, pdTRUE, portMAX_DELAY);
 
-    /* 5. Sync wall-clock time via SNTP for TLS cert validation */
+    /* 6. Sync wall-clock time via SNTP for TLS cert validation */
     init_sntp();
 
-    /* 6. Start secure WebSocket client (event-driven; app_main returns to idle cleanly) */
+    /* 7. Start secure WebSocket client (event-driven; app_main returns to idle cleanly) */
     ESP_ERROR_CHECK(ws_client_start());
-    ESP_LOGI(TAG, "QR Vending Controller ready (device=%s)", CONFIG_VENDING_DEVICE_ID);
+    ESP_LOGI(TAG, "QR Vending Controller ready (device=%s)", dev_cfg->device_id);
 }

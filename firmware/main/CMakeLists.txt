@@ -5,6 +5,8 @@ idf_component_register(
         "solenoid.c"
         "hall_sensor.c"
         "ws_client.c"
+        "device_config.c"
+        "captive_portal.c"
     INCLUDE_DIRS
         "."
     REQUIRES
@@ -12,11 +14,13 @@ idf_component_register(
         esp_driver_gpio
         esp_driver_ledc
         esp_event
+        esp_http_server
         esp_netif
         esp_pm
         esp_timer
         esp_wifi
         json
+        lwip
         mbedtls
         nvs_flash
         esp_websocket_client

@@ -15,6 +15,7 @@ Boot-strapping pins (`GPIO8`, `GPIO9`) are intentionally avoided.
 
 ## Key Features
 
+- **Wi-Fi Captive Portal (`captive_portal.c`, `device_config.c`):** On a fresh flash (or when holding the XIAO's on-board `BOOT` button on `GPIO9` for 2 seconds at power-on/reset), starts a temporary open AP (`VendingSetup-XXXX`) with a DNS captive portal and mobile web form at `http://192.168.4.1` to configure Wi-Fi SSID/password, Cloudflare Worker URL, Device ID, and Auth Token into NVS flash. Shuts down completely on save (reboot) or after 5 minutes of inactivity (deep sleep) for 0 µA battery overhead during normal operation.
 - **Low Power:** Dynamic Frequency Scaling (160 MHz / 40 MHz), FreeRTOS Tickless Idle, Automatic Light Sleep, and `WIFI_PS_MIN_MODEM`.
 - **Hit-and-Hold Solenoid Driver (`solenoid.c`):** 100% duty cycle for 200 ms pull-in, then 30% duty cycle hold at 1.5 kHz, backed by a hard-capped 65 s `esp_timer` safety shutoff.
 - **Switched Hall Rotation State Machine (`hall_sensor.c`):** Powers `GPIO6` only during active dispense. Supports `HOME_LEAVE_THEN_RETURN` (default: requires `NO_MAGNET` >= 100 ms to arm, then `MAGNET_DETECTED` >= 30 ms) and `END_OF_TURN_TRIGGER`.

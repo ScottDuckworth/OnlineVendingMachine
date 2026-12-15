@@ -79,7 +79,24 @@ Click the button below to deploy the `cloud/` Worker to your free Cloudflare acc
 
 ---
 
-### Step 6: Generate and Print Your Static QR Code
+### Step 6: Configure the Vending Machine Over Wi-Fi (Phone Setup)
+
+You do not need a computer or app to configure Wi-Fi or your Cloudflare settings on the machine:
+
+1. Power on the vending controller. On a fresh board (or anytime you hold the XIAO ESP32-C3's **BOOT** button for 2 seconds while powering on/resetting), it broadcasts a temporary setup Wi-Fi network named **`VendingSetup-XXXX`**.
+2. Join **`VendingSetup-XXXX`** from any iPhone or Android phone. A setup page will pop up automatically (if not, open `http://192.168.4.1` in your browser).
+3. Enter:
+   - Your **2.4 GHz Wi-Fi Network Name** and **Password**
+   - Your **Cloudflare Worker URL** (`https://qr-vending-controller.<your-subdomain>.workers.dev`)
+   - **Device ID** (`box1`)
+   - **Device Auth Token** (the exact `DEVICE_AUTH_TOKEN` you set in Step 5)
+4. Tap **Save & Reboot**. Settings are saved to flash, the setup network shuts off completely (zero battery overhead), and the controller connects to your Wi-Fi and Cloudflare Worker.
+
+> **Battery protection:** If setup mode is left idle for 5 minutes without saving, the controller automatically enters deep sleep to protect the battery.
+
+---
+
+### Step 7: Generate and Print Your Static QR Code
 
 1. Use any free QR code generator to create a **static URL QR code** pointing to your Worker's payment gate (NOT directly to Stripe):
    ```text
