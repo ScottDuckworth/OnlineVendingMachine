@@ -36,6 +36,9 @@ interface EventRow {
   payment_intent: string;
   state: string;
   created_at: number;
+  device_id: string | null;
+  amount_total: number | null;
+  currency: string | null;
 }
 
 interface AlertRow {
@@ -59,7 +62,7 @@ class MockSqlStorage {
   exec<T = Record<string, unknown>>(query: string, ...bindings: unknown[]): { toArray: () => T[] } {
     const q = query.replace(/\s+/g, " ").trim();
 
-    if (q.startsWith("CREATE TABLE")) {
+    if (q.startsWith("CREATE TABLE") || q.startsWith("ALTER TABLE")) {
       return { toArray: () => [] };
     }
 
@@ -93,12 +96,20 @@ class MockSqlStorage {
       return { toArray: () => (row ? ([{ state: row.state }] as unknown as T[]) : []) };
     }
 
-    if (q.startsWith("SELECT state, payment_intent FROM events WHERE event_id = ?")) {
+    if (q.startsWith("SELECT state, payment_intent")) {
       const row = this.events.get(String(bindings[0]));
       return {
         toArray: () =>
           row
-            ? ([{ state: row.state, payment_intent: row.payment_intent }] as unknown as T[])
+            ? ([
+                {
+                  state: row.state,
+                  payment_intent: row.payment_intent,
+                  device_id: row.device_id,
+                  amount_total: row.amount_total,
+                  currency: row.currency,
+                },
+              ] as unknown as T[])
             : [],
       };
     }
@@ -107,11 +118,23 @@ class MockSqlStorage {
       const stateMatch = q.match(/'([^']+)'/);
       const state = stateMatch ? stateMatch[1] : String(bindings[2]);
       const createdAt = stateMatch ? Number(bindings[2]) : Number(bindings[3]);
+      const deviceId = stateMatch
+        ? ((bindings[3] as string | null) ?? null)
+        : ((bindings[4] as string | null) ?? null);
+      const amountTotal = stateMatch
+        ? ((bindings[4] as number | null) ?? null)
+        : ((bindings[5] as number | null) ?? null);
+      const currency = stateMatch
+        ? ((bindings[5] as string | null) ?? null)
+        : ((bindings[6] as string | null) ?? null);
       this.events.set(String(bindings[0]), {
         event_id: String(bindings[0]),
         payment_intent: String(bindings[1]),
         state,
         created_at: createdAt,
+        device_id: deviceId,
+        amount_total: amountTotal,
+        currency,
       });
       return { toArray: () => [] };
     }

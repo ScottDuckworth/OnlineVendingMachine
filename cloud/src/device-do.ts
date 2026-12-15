@@ -25,6 +25,8 @@ export interface DispenseRequestBody {
   eventId: string;
   paymentIntent: string;
   deviceId?: string;
+  amountTotal?: number | null;
+  currency?: string | null;
 }
 
 export const FRESHNESS_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
@@ -72,9 +74,24 @@ export class DeviceDurableObject extends DurableObject<Env> {
         event_id TEXT PRIMARY KEY,
         payment_intent TEXT NOT NULL,
         state TEXT NOT NULL,
-        created_at INTEGER NOT NULL
+        created_at INTEGER NOT NULL,
+        device_id TEXT,
+        amount_total INTEGER,
+        currency TEXT
       );
     `);
+    // Safe additive migrations for existing Durable Object SQLite instances
+    for (const colDef of [
+      "device_id TEXT",
+      "amount_total INTEGER",
+      "currency TEXT",
+    ]) {
+      try {
+        sql.exec(`ALTER TABLE events ADD COLUMN ${colDef};`);
+      } catch {
+        // Column already exists
+      }
+    }
     sql.exec(`
       CREATE TABLE IF NOT EXISTS alerts (
         key TEXT PRIMARY KEY,
@@ -274,6 +291,56 @@ export class DeviceDurableObject extends DurableObject<Env> {
     }
   }
 
+  private formatPurchaseAmount(
+    amountTotal: number | null | undefined,
+    currency: string | null | undefined
+  ): string | null {
+    if (typeof amountTotal !== "number" || !Number.isFinite(amountTotal)) {
+      return null;
+    }
+    const major = (amountTotal / 100).toFixed(2);
+    const code = (currency || "USD").toUpperCase();
+    return code === "USD" ? `$${major} USD` : `${major} ${code}`;
+  }
+
+  private async notifyPurchaseDispensed(
+    paymentIntent: string,
+    deviceId: string | null,
+    amountTotal: number | null,
+    currency: string | null,
+    vbat: number | null
+  ): Promise<void> {
+    const label = deviceId || this.env.DEFAULT_DEVICE_ID || "box1";
+    const vbatPart = vbat !== null ? ` — battery ${vbat.toFixed(2)}V` : "";
+
+    if (paymentIntent === TEST_PAYMENT_INTENT) {
+      await sendNotification(
+        this.env.NTFY_TOPIC,
+        `[TEST] Test dispense completed on ${label}${vbatPart}.`,
+        {
+          title: "Vending Test Dispense Complete",
+          priority: "default",
+          tags: ["test_tube", "white_check_mark"],
+        },
+        this.fetchImpl
+      );
+      return;
+    }
+
+    const formatted = this.formatPurchaseAmount(amountTotal, currency);
+    const amountPart = formatted ? ` (${formatted})` : "";
+    await sendNotification(
+      this.env.NTFY_TOPIC,
+      `Purchase dispensed on ${label}${amountPart}${vbatPart}.`,
+      {
+        title: "Vending Purchase Complete",
+        priority: "default",
+        tags: ["tada", "moneybag"],
+      },
+      this.fetchImpl
+    );
+  }
+
   private async refundAndNotify(
     paymentIntent: string,
     eventId: string,
@@ -395,6 +462,12 @@ export class DeviceDurableObject extends DurableObject<Env> {
     body: DispenseRequestBody
   ): Promise<{ status: string; duplicate?: boolean }> {
     const { eventId, paymentIntent } = body;
+    const deviceId = body.deviceId ?? this.env.DEFAULT_DEVICE_ID ?? "box1";
+    const amountTotal =
+      typeof body.amountTotal === "number" && Number.isFinite(body.amountTotal)
+        ? body.amountTotal
+        : null;
+    const currency = typeof body.currency === "string" ? body.currency : null;
     const now = this.nowFn();
 
     // Idempotency check against Stripe webhook retries
@@ -411,10 +484,13 @@ export class DeviceDurableObject extends DurableObject<Env> {
     const sockets = this.ctx.getWebSockets();
     if (sockets.length === 0) {
       this.ctx.storage.sql.exec(
-        "INSERT INTO events (event_id, payment_intent, state, created_at) VALUES (?, ?, 'refunded_offline', ?)",
+        "INSERT INTO events (event_id, payment_intent, state, created_at, device_id, amount_total, currency) VALUES (?, ?, 'refunded_offline', ?, ?, ?, ?)",
         eventId,
         paymentIntent,
-        now
+        now,
+        deviceId,
+        amountTotal,
+        currency
       );
       await this.refundAndNotify(
         paymentIntent,
@@ -426,10 +502,13 @@ export class DeviceDurableObject extends DurableObject<Env> {
     }
 
     this.ctx.storage.sql.exec(
-      "INSERT INTO events (event_id, payment_intent, state, created_at) VALUES (?, ?, 'pending_ack', ?)",
+      "INSERT INTO events (event_id, payment_intent, state, created_at, device_id, amount_total, currency) VALUES (?, ?, 'pending_ack', ?, ?, ?, ?)",
       eventId,
       paymentIntent,
-      now
+      now,
+      deviceId,
+      amountTotal,
+      currency
     );
 
     const unlockPayload = JSON.stringify({
@@ -526,8 +605,14 @@ export class DeviceDurableObject extends DurableObject<Env> {
       }
 
       const rows = this.ctx.storage.sql
-        .exec<{ state: string; payment_intent: string }>(
-          "SELECT state, payment_intent FROM events WHERE event_id = ?",
+        .exec<{
+          state: string;
+          payment_intent: string;
+          device_id: string | null;
+          amount_total: number | null;
+          currency: string | null;
+        }>(
+          "SELECT state, payment_intent, device_id, amount_total, currency FROM events WHERE event_id = ?",
           parsed.id
         )
         .toArray();
@@ -540,6 +625,13 @@ export class DeviceDurableObject extends DurableObject<Env> {
           this.ctx.storage.sql.exec(
             "UPDATE events SET state = 'dispensed' WHERE event_id = ?",
             parsed.id
+          );
+          await this.notifyPurchaseDispensed(
+            rows[0].payment_intent,
+            rows[0].device_id,
+            rows[0].amount_total,
+            rows[0].currency,
+            nextVbat
           );
         } else {
           this.ctx.storage.sql.exec(

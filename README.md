@@ -55,6 +55,7 @@ Click the button below to deploy the `cloud/` Worker to your free Cloudflare acc
    ```
 3. Open the **ntfy** app, tap **+**, enter that exact topic name, and tap **Subscribe**.
 4. You will now receive instant phone alerts for:
+   - Completed purchases (device ID, amount, and battery voltage)
    - Automatic refunds (timeout, offline, or lost connection)
    - Low battery warnings (`< 10.5V` and critical `< 10.0V`)
    - Machine offline alerts (`> 25 minutes` without a heartbeat)

@@ -11,7 +11,7 @@ Build a complete, production-ready monorepo containing all software for a batter
 - **Hardware:** Seeed Studio XIAO ESP32-C6 powered by a 3S LiPo battery (9.9V–12.6V) via a 3.3V PFM buck regulator, driving a 12V solenoid (via a D4184 MOSFET module) and a switched Hall effect handle-rotation sensor. Leverages **Wi-Fi 6 (802.11ax) Individual Target Wake Time (iTWT)** for extended battery life.
 - **Cloud Backend:** Single-service **Cloudflare Workers + SQLite-backed Durable Objects** (Free Tier) using the WebSocket Hibernation API.
 - **Payments:** **Stripe Payment Links** + signed **Stripe Webhooks** + **Stripe Refunds API** for automatic refunds on failure or timeout.
-- **Notifications:** **ntfy.sh** push notifications for low battery, offline alerts, and automatic refunds.
+- **Notifications:** **ntfy.sh** push notifications for completed purchases, low battery, offline alerts, and automatic refunds.
 - **Deployment Goal:** Non-tech-savvy operator handoff via a one-click **"Deploy to Cloudflare"** button in `README.md`.
 
 ---
@@ -123,7 +123,7 @@ Create a single Git repository with the following layout:
 
 * **`POST /webhook/stripe`**:
 * Verify `Stripe-Signature` using raw request body. Return `400` on invalid signature.
-* Handle `checkout.session.completed` (extract `event.id`, `payment_intent`, and `deviceId` from metadata or `DEFAULT_DEVICE_ID`).
+* Handle `checkout.session.completed` (extract `event.id`, `payment_intent`, `amount_total`, `currency`, and `deviceId` from metadata or `DEFAULT_DEVICE_ID`).
 * Forward to `DeviceDurableObject` and return `200 OK` immediately (do not hold the HTTP response open for hardware timeouts).
 
 
@@ -148,7 +148,7 @@ Create a single Git repository with the following layout:
 
 
 3. **On `result` received:**
-* If `dispensed`: Update `state = 'dispensed'`, reschedule alarm for offline heartbeat watch.
+* If `dispensed`: Update `state = 'dispensed'`, send a `default`-priority purchase confirmation notification to `ntfy.sh` (including `deviceId`, formatted payment amount if available, and post-dispense `vbat`), and reschedule alarm for offline heartbeat watch.
 * If `timeout`: Update `state = 'refunded_timeout'`, issue Stripe refund for `payment_intent`, notify `ntfy.sh`, reschedule alarm for offline heartbeat watch.
 
 
@@ -257,6 +257,7 @@ Include a clear, non-technical setup guide covering:
 * `/pay/:deviceId` gate logic (online + good battery → 302; offline, stale, low battery, or in-use → 503 with `Cache-Control: no-store`).
 * Duplicate Stripe webhook `event.id` is ignored.
 * Stage 1 (10s no-ACK) and Stage 2 (70s no-result) alarms trigger Stripe refund + `ntfy.sh` alert.
+* Successful dispense (`result` with `status: "dispensed"`) sends a `default`-priority purchase notification to `ntfy.sh` with no Stripe refund.
 * Battery hysteresis requires 2 consecutive low readings and resets above 11.5V.
 
 

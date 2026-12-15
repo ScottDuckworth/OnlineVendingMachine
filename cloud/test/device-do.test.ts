@@ -192,12 +192,18 @@ describe("DeviceDurableObject dispense state machine & idempotency", () => {
     expect(ws.sent).toHaveLength(1);
   });
 
-  it("completes happy path: unlock -> ack -> result(dispensed) with no refund", async () => {
+  it("completes happy path: unlock -> ack -> result(dispensed) with purchase ntfy alert and no refund", async () => {
     const { deviceDo, harness, stripeCalls, ntfyCalls, connectDevice, getNow } =
       createTestSetup();
     const ws = await connectDevice(11.9);
 
-    await deviceDo.handleDispense({ eventId: "evt_ok", paymentIntent: "pi_ok" });
+    await deviceDo.handleDispense({
+      eventId: "evt_ok",
+      paymentIntent: "pi_ok",
+      deviceId: "box1",
+      amountTotal: 100,
+      currency: "usd",
+    });
     expect(JSON.parse(ws.sent[0])).toEqual({
       type: "unlock",
       id: "evt_ok",
@@ -218,7 +224,11 @@ describe("DeviceDurableObject dispense state machine & idempotency", () => {
     );
     expect(harness.sql.events.get("evt_ok")?.state).toBe("dispensed");
     expect(stripeCalls).toHaveLength(0);
-    expect(ntfyCalls).toHaveLength(0);
+    expect(ntfyCalls).toHaveLength(1);
+    expect(ntfyCalls[0].title).toBe("Vending Purchase Complete");
+    expect(ntfyCalls[0].body).toContain("box1");
+    expect(ntfyCalls[0].body).toContain("$1.00 USD");
+    expect(ntfyCalls[0].body).toContain("11.85V");
   });
 
   it("Stage 1 alarm (10s no-ACK) closes stale socket, refunds, and notifies ntfy.sh", async () => {

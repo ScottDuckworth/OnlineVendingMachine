@@ -38,6 +38,8 @@ interface StripeWebhookEvent {
   data?: {
     object?: {
       payment_intent?: string;
+      amount_total?: number;
+      currency?: string;
       metadata?: Record<string, string | undefined>;
     };
   };
@@ -162,20 +164,31 @@ export default {
 
       if (event.type === "checkout.session.completed") {
         const eventId = event.id;
-        const paymentIntent = event.data?.object?.payment_intent;
-        const metadata = event.data?.object?.metadata;
+        const session = event.data?.object;
+        const paymentIntent = session?.payment_intent;
+        const metadata = session?.metadata;
         const deviceId =
           metadata?.deviceId ||
           metadata?.device_id ||
           env.DEFAULT_DEVICE_ID ||
           "box1";
+        const amountTotal =
+          typeof session?.amount_total === "number" ? session.amount_total : null;
+        const currency =
+          typeof session?.currency === "string" ? session.currency : null;
 
         if (eventId && paymentIntent) {
           const stub = getDeviceStub(env, deviceId);
           await stub.fetch("https://device-do/dispense", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ eventId, paymentIntent, deviceId }),
+            body: JSON.stringify({
+              eventId,
+              paymentIntent,
+              deviceId,
+              amountTotal,
+              currency,
+            }),
           });
         }
       }
