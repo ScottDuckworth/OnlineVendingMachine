@@ -1,0 +1,108 @@
+# QR-Activated Battery Vending Controller
+
+A complete, battery-powered, QR-code-activated vending machine controller built on a **Seeed Studio XIAO ESP32-C3**, **Cloudflare Workers + SQLite Durable Objects**, **Stripe Payment Links & Webhooks**, and **ntfy.sh** alerts.
+
+Customers scan a static QR code on the machine, pay via Stripe, and turn the handle to dispense. If the machine is offline, busy, low on battery, or the customer doesn't turn the handle within 60 seconds, the system either blocks payment upfront or issues an **automatic Stripe refund** and sends you a push notification.
+
+---
+
+## Operator Setup Guide (No Coding Required)
+
+### Step 1: Deploy the Cloud Backend to Cloudflare
+
+Click the button below to deploy the `cloud/` Worker to your free Cloudflare account:
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ScottDuckworth/OnlineVendingMachine/tree/main/cloud)
+
+> **Note:** After deploying, copy your Worker's public URL — it will look like:
+> `https://qr-vending-controller.<your-subdomain>.workers.dev`
+
+---
+
+### Step 2: Create a Stripe Payment Link
+
+1. Sign in to the [Stripe Dashboard](https://dashboard.stripe.com/).
+2. Go to **Products** → **+ Add product**, set your item name and price, and save.
+3. Go to **Payment Links** → **+ New**, select your product, and create the link.
+4. *(Optional, for multiple machines)* Under **Metadata**, add `deviceId` = `box1` (if omitted, the backend uses `DEFAULT_DEVICE_ID`, which defaults to `box1`).
+5. Copy the Payment Link URL (it starts with `https://buy.stripe.com/...`).
+
+---
+
+### Step 3: Configure the Stripe Webhook
+
+1. In the Stripe Dashboard, go to **Developers** → **Webhooks** → **+ Add endpoint**.
+2. Set **Endpoint URL** to:
+   ```text
+   https://qr-vending-controller.<your-subdomain>.workers.dev/webhook/stripe
+   ```
+3. Under **Select events to listen to**, check:
+   - `checkout.session.completed`
+4. Click **Add endpoint**.
+5. Open the newly created webhook, click **Reveal** under **Signing secret**, and copy the `whsec_...` value.
+6. Also go to **Developers** → **API keys** and copy your **Secret key** (`sk_live_...` for production or `sk_test_...` for testing).
+
+---
+
+### Step 4: Set Up Push Notifications with ntfy
+
+1. Install the free **ntfy** app on your phone:
+   - [iOS App Store](https://apps.apple.com/us/app/ntfy/id1625396347)
+   - [Google Play Store](https://play.google.com/store/apps/details?id=io.heckel.ntfy)
+2. Pick a long, random, hard-to-guess topic name (treat it like a password), for example:
+   ```text
+   vending-box1-9f3a8c2e7b41
+   ```
+3. Open the **ntfy** app, tap **+**, enter that exact topic name, and tap **Subscribe**.
+4. You will now receive instant phone alerts for:
+   - Automatic refunds (timeout, offline, or lost connection)
+   - Low battery warnings (`< 10.5V` and critical `< 10.0V`)
+   - Machine offline alerts (`> 25 minutes` without a heartbeat)
+
+---
+
+### Step 5: Paste Your Secrets into Cloudflare
+
+1. Open the [Cloudflare Dashboard](https://dash.cloudflare.com/) → **Workers & Pages** → select **`qr-vending-controller`**.
+2. Go to **Settings** → **Variables and Secrets** and add the following **Secrets** (encrypted):
+
+| Secret Name | Value |
+| :--- | :--- |
+| `DEVICE_AUTH_TOKEN` | A long random password you invent (must match the token flashed to the ESP32-C3) |
+| `STRIPE_SECRET_KEY` | Your Stripe Secret Key (`sk_live_...` or `sk_test_...`) |
+| `STRIPE_WEBHOOK_SECRET` | Your Stripe Webhook Signing Secret (`whsec_...`) |
+| `STRIPE_PAYMENT_LINK` | Your Stripe Payment Link (`https://buy.stripe.com/...`) |
+| `NTFY_TOPIC` | Your private ntfy topic name (e.g., `vending-box1-9f3a8c2e7b41`) |
+
+3. *(Optional)* Verify `DEFAULT_DEVICE_ID` is set to `box1` under Plaintext Variables.
+4. Click **Deploy** / **Save** to apply the secrets.
+
+---
+
+### Step 6: Generate and Print Your Static QR Code
+
+1. Use any free QR code generator to create a **static URL QR code** pointing to your Worker's payment gate (NOT directly to Stripe):
+   ```text
+   https://qr-vending-controller.<your-subdomain>.workers.dev/pay/box1
+   ```
+2. Print and affix the QR code to the front of your vending machine.
+   - **Why `/pay/box1` instead of Stripe directly?** Before redirecting to Stripe, the Worker checks in real time that the machine is online, recently checked in, has a healthy battery (`>= 10.2V`), and is not currently in use. If anything is wrong, the customer sees a friendly "Temporarily Out of Service" or "Machine in use" page and is never charged.
+3. Bookmark your live operator status page on your phone:
+   ```text
+   https://qr-vending-controller.<your-subdomain>.workers.dev/status/box1
+   ```
+
+---
+
+## Monorepo Layout
+
+```text
+/
+├── README.md        # This operator handoff guide
+├── SPEC.md          # Complete technical specification
+├── cloud/           # Cloudflare Worker + SQLite Durable Object (TypeScript + Vitest)
+└── firmware/        # ESP-IDF v5.x firmware for Seeed Studio XIAO ESP32-C3 (C)
+```
+
+- **Cloud development & tests:** See `cloud/package.json` (`npm install && npm test`).
+- **ESP32-C3 firmware build & flash:** See [`firmware/README.md`](firmware/README.md).

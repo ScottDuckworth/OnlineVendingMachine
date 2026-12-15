@@ -1,0 +1,365 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  ACK_TIMEOUT_MS,
+  ALERT_RATE_LIMIT_MS,
+  DeviceDurableObject,
+  OFFLINE_ALERT_THRESHOLD_MS,
+  TURN_TIMEOUT_MS,
+  type Env,
+} from "../src/device-do.js";
+import worker from "../src/index.js";
+import { createMockDurableObjectState, MockWebSocket } from "./mocks/do-harness.js";
+
+function createTestSetup(initialNow = 1_700_000_000_000) {
+  let now = initialNow;
+  const harness = createMockDurableObjectState();
+
+  const stripeCalls: Array<{ url: string; body: string }> = [];
+  const ntfyCalls: Array<{ url: string; body: string; title?: string }> = [];
+
+  const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input.toString();
+    const body = typeof init?.body === "string" ? init.body : "";
+    if (url.startsWith("https://api.stripe.com/v1/refunds")) {
+      stripeCalls.push({ url, body });
+      return new Response(JSON.stringify({ id: `re_${stripeCalls.length}` }), { status: 200 });
+    }
+    if (url.startsWith("https://ntfy.sh/")) {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      ntfyCalls.push({ url, body, title: headers["Title"] });
+      return new Response("ok", { status: 200 });
+    }
+    return new Response("unexpected", { status: 500 });
+  }) as unknown as typeof fetch;
+
+  const env: Env = {
+    DEVICE_DO: {
+      idFromName: (name: string) => name as unknown as DurableObjectId,
+      get: () =>
+        ({
+          fetch: (input: RequestInfo | URL, init?: RequestInit) => {
+            const req = input instanceof Request ? input : new Request(input, init);
+            return deviceDo.fetch(req);
+          },
+        }) as unknown as DurableObjectStub,
+    } as unknown as DurableObjectNamespace,
+    DEVICE_AUTH_TOKEN: "super-secret-device-token",
+    STRIPE_SECRET_KEY: "sk_test_123",
+    STRIPE_WEBHOOK_SECRET: "whsec_test_123",
+    STRIPE_PAYMENT_LINK: "https://buy.stripe.com/test_link",
+    NTFY_TOPIC: "vending-alerts-secret-topic",
+    DEFAULT_DEVICE_ID: "box1",
+  };
+
+  const deviceDo = new DeviceDurableObject(harness.state, env, {
+    fetchImpl: mockFetch,
+    nowFn: () => now,
+  });
+
+  const connectDevice = async (vbat = 11.8) => {
+    const ws = new MockWebSocket();
+    harness.state.acceptWebSocket(ws as unknown as WebSocket);
+    await deviceDo.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "telemetry", vbat })
+    );
+    return ws;
+  };
+
+  return {
+    env,
+    deviceDo,
+    harness,
+    stripeCalls,
+    ntfyCalls,
+    connectDevice,
+    getNow: () => now,
+    advanceTime: (ms: number) => {
+      now += ms;
+    },
+  };
+}
+
+describe("Worker /pay/:deviceId gate and /ws/:deviceId auth", () => {
+  it("redirects with 302 and Cache-Control: no-store when online, fresh, healthy battery, and idle", async () => {
+    const { env, connectDevice } = createTestSetup();
+    await connectDevice(11.6);
+
+    const res = await worker.fetch(
+      new Request("https://vending.example.com/pay/box1"),
+      env,
+      {} as ExecutionContext
+    );
+
+    expect(res.status).toBe(302);
+    expect(res.headers.get("Location")).toBe("https://buy.stripe.com/test_link");
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+  });
+
+  it("returns 503 Out of Service with Cache-Control: no-store when offline", async () => {
+    const { env } = createTestSetup();
+
+    const res = await worker.fetch(
+      new Request("https://vending.example.com/pay/box1"),
+      env,
+      {} as ExecutionContext
+    );
+
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(await res.text()).toContain("Temporarily Out of Service");
+  });
+
+  it("returns 503 when telemetry is stale (> 15 minutes)", async () => {
+    const { env, connectDevice, advanceTime } = createTestSetup();
+    await connectDevice(11.6);
+    advanceTime(16 * 60 * 1000);
+
+    const res = await worker.fetch(
+      new Request("https://vending.example.com/pay/box1"),
+      env,
+      {} as ExecutionContext
+    );
+
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+  });
+
+  it("returns 503 when battery voltage is below 10.2V", async () => {
+    const { env, connectDevice } = createTestSetup();
+    await connectDevice(10.15);
+
+    const res = await worker.fetch(
+      new Request("https://vending.example.com/pay/box1"),
+      env,
+      {} as ExecutionContext
+    );
+
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+  });
+
+  it("returns 503 Machine in use when a dispense session is active", async () => {
+    const { env, deviceDo, connectDevice } = createTestSetup();
+    await connectDevice(11.8);
+    await deviceDo.handleDispense({ eventId: "evt_busy", paymentIntent: "pi_busy" });
+
+    const res = await worker.fetch(
+      new Request("https://vending.example.com/pay/box1"),
+      env,
+      {} as ExecutionContext
+    );
+
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(await res.text()).toContain("Machine in use");
+  });
+
+  it("rejects unauthorized /ws/:deviceId upgrades with 401", async () => {
+    const { env } = createTestSetup();
+
+    const res = await worker.fetch(
+      new Request("https://vending.example.com/ws/box1", {
+        headers: {
+          Upgrade: "websocket",
+          Authorization: "Bearer wrong-token",
+        },
+      }),
+      env,
+      {} as ExecutionContext
+    );
+
+    expect(res.status).toBe(401);
+  });
+});
+
+describe("DeviceDurableObject dispense state machine & idempotency", () => {
+  it("ignores duplicate Stripe webhook event_id", async () => {
+    const { deviceDo, connectDevice } = createTestSetup();
+    const ws = await connectDevice(11.8);
+
+    const first = await deviceDo.handleDispense({
+      eventId: "evt_dup_1",
+      paymentIntent: "pi_dup_1",
+    });
+    const second = await deviceDo.handleDispense({
+      eventId: "evt_dup_1",
+      paymentIntent: "pi_dup_1",
+    });
+
+    expect(first).toEqual({ status: "pending_ack" });
+    expect(second).toEqual({ status: "pending_ack", duplicate: true });
+    expect(ws.sent).toHaveLength(1);
+  });
+
+  it("completes happy path: unlock -> ack -> result(dispensed) with no refund", async () => {
+    const { deviceDo, harness, stripeCalls, ntfyCalls, connectDevice, getNow } =
+      createTestSetup();
+    const ws = await connectDevice(11.9);
+
+    await deviceDo.handleDispense({ eventId: "evt_ok", paymentIntent: "pi_ok" });
+    expect(JSON.parse(ws.sent[0])).toEqual({
+      type: "unlock",
+      id: "evt_ok",
+      timeout_ms: 60_000,
+    });
+    expect(harness.getScheduledAlarm()).toBe(getNow() + ACK_TIMEOUT_MS);
+
+    await deviceDo.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "ack", id: "evt_ok" })
+    );
+    expect(harness.sql.events.get("evt_ok")?.state).toBe("waiting_for_turn");
+    expect(harness.getScheduledAlarm()).toBe(getNow() + TURN_TIMEOUT_MS);
+
+    await deviceDo.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "result", id: "evt_ok", status: "dispensed", vbat: 11.85 })
+    );
+    expect(harness.sql.events.get("evt_ok")?.state).toBe("dispensed");
+    expect(stripeCalls).toHaveLength(0);
+    expect(ntfyCalls).toHaveLength(0);
+  });
+
+  it("Stage 1 alarm (10s no-ACK) closes stale socket, refunds, and notifies ntfy.sh", async () => {
+    const { deviceDo, harness, stripeCalls, ntfyCalls, connectDevice, advanceTime } =
+      createTestSetup();
+    const ws = await connectDevice(11.7);
+
+    await deviceDo.handleDispense({ eventId: "evt_no_ack", paymentIntent: "pi_no_ack" });
+    advanceTime(ACK_TIMEOUT_MS);
+    await deviceDo.alarm();
+
+    expect(ws.closed).toBe(true);
+    expect(harness.sql.events.get("evt_no_ack")?.state).toBe("refunded_no_ack");
+    expect(stripeCalls).toHaveLength(1);
+    expect(stripeCalls[0].body).toContain("payment_intent=pi_no_ack");
+    expect(ntfyCalls).toHaveLength(1);
+  });
+
+  it("Stage 2 alarm (70s no-result) marks refunded_lost_conn, refunds, and notifies ntfy.sh", async () => {
+    const { deviceDo, harness, stripeCalls, ntfyCalls, connectDevice, advanceTime } =
+      createTestSetup();
+    const ws = await connectDevice(11.7);
+
+    await deviceDo.handleDispense({ eventId: "evt_lost", paymentIntent: "pi_lost" });
+    await deviceDo.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "ack", id: "evt_lost" })
+    );
+
+    advanceTime(TURN_TIMEOUT_MS);
+    await deviceDo.alarm();
+
+    expect(harness.sql.events.get("evt_lost")?.state).toBe("refunded_lost_conn");
+    expect(stripeCalls).toHaveLength(1);
+    expect(stripeCalls[0].body).toContain("payment_intent=pi_lost");
+    expect(ntfyCalls).toHaveLength(1);
+  });
+
+  it("local handle timeout result triggers refund and ntfy.sh alert", async () => {
+    const { deviceDo, harness, stripeCalls, ntfyCalls, connectDevice } = createTestSetup();
+    const ws = await connectDevice(11.7);
+
+    await deviceDo.handleDispense({ eventId: "evt_timeout", paymentIntent: "pi_timeout" });
+    await deviceDo.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "ack", id: "evt_timeout" })
+    );
+    await deviceDo.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "result", id: "evt_timeout", status: "timeout", vbat: 11.65 })
+    );
+
+    expect(harness.sql.events.get("evt_timeout")?.state).toBe("refunded_timeout");
+    expect(stripeCalls).toHaveLength(1);
+    expect(ntfyCalls).toHaveLength(1);
+  });
+
+  it("sends offline alert after 25 minutes without telemetry, rate-limited to once per 24h", async () => {
+    const { deviceDo, ntfyCalls, connectDevice, advanceTime } = createTestSetup();
+    await connectDevice(11.8);
+
+    advanceTime(OFFLINE_ALERT_THRESHOLD_MS + 1000);
+    await deviceDo.alarm();
+    expect(ntfyCalls).toHaveLength(1);
+    expect(ntfyCalls[0].body).toContain("Machine offline");
+
+    // Another alarm 1 hour later should not re-alert
+    advanceTime(60 * 60 * 1000);
+    await deviceDo.alarm();
+    expect(ntfyCalls).toHaveLength(1);
+
+    // After 24h, it can alert again
+    advanceTime(ALERT_RATE_LIMIT_MS);
+    await deviceDo.alarm();
+    expect(ntfyCalls).toHaveLength(2);
+  });
+});
+
+describe("Battery alert hysteresis", () => {
+  it("requires 2 consecutive readings below 10.5V, rate-limits to 24h, and resets at >= 11.5V", async () => {
+    const { deviceDo, ntfyCalls, connectDevice, advanceTime } = createTestSetup();
+    const ws = await connectDevice(11.8);
+
+    // 1st low reading: no alert yet
+    await deviceDo.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "telemetry", vbat: 10.4 })
+    );
+    expect(ntfyCalls).toHaveLength(0);
+
+    // 2nd consecutive low reading: alert sent!
+    await deviceDo.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "telemetry", vbat: 10.35 })
+    );
+    expect(ntfyCalls).toHaveLength(1);
+    expect(ntfyCalls[0].body).toContain("Low battery");
+
+    // 3rd low reading 10 minutes later: rate-limited (no duplicate alert)
+    advanceTime(10 * 60 * 1000);
+    await deviceDo.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "telemetry", vbat: 10.3 })
+    );
+    expect(ntfyCalls).toHaveLength(1);
+
+    // Battery swapped / recharged to >= 11.5V: resets latch
+    await deviceDo.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "telemetry", vbat: 12.2 })
+    );
+
+    // Two new low readings after recharge should alert again immediately
+    await deviceDo.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "telemetry", vbat: 10.4 })
+    );
+    expect(ntfyCalls).toHaveLength(1);
+
+    await deviceDo.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "telemetry", vbat: 10.3 })
+    );
+    expect(ntfyCalls).toHaveLength(2);
+  });
+
+  it("requires 2 consecutive readings below 10.0V for critical alert", async () => {
+    const { deviceDo, ntfyCalls, connectDevice } = createTestSetup();
+    const ws = await connectDevice(11.8);
+
+    await deviceDo.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "telemetry", vbat: 9.95 })
+    );
+    expect(ntfyCalls).toHaveLength(0);
+
+    await deviceDo.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "telemetry", vbat: 9.9 })
+    );
+    expect(ntfyCalls).toHaveLength(1);
+    expect(ntfyCalls[0].body).toContain("CRITICAL battery");
+  });
+});

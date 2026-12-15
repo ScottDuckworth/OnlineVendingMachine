@@ -1,0 +1,16 @@
+# Cloud (Node / Cloudflare Wrangler)
+cloud/node_modules/
+cloud/.wrangler/
+cloud/.dev.vars
+
+# Firmware (ESP-IDF)
+firmware/build/
+firmware/managed_components/
+firmware/dependencies.lock
+firmware/sdkconfig
+firmware/sdkconfig.old
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/

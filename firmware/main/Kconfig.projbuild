@@ -1,0 +1,60 @@
+menu "QR Vending Controller Configuration"
+
+    config VENDING_WIFI_SSID
+        string "Wi-Fi SSID"
+        default "MyWiFi"
+        help
+            SSID (network name) for the 2.4 GHz Wi-Fi network.
+
+    config VENDING_WIFI_PASSWORD
+        string "Wi-Fi Password"
+        default "MyPassword"
+        help
+            WPA2/WPA3 password for the Wi-Fi network.
+
+    config VENDING_WSS_URL
+        string "Cloudflare Worker Base WSS URL"
+        default "wss://qr-vending-controller.example.workers.dev"
+        help
+            Base WebSocket URL of your deployed Cloudflare Worker without a trailing slash.
+            The firmware connects to <WSS_URL>/ws/<DEVICE_ID>.
+
+    config VENDING_DEVICE_ID
+        string "Device ID"
+        default "box1"
+        help
+            Unique identifier for this vending machine (e.g., box1).
+
+    config VENDING_AUTH_TOKEN
+        string "Device Auth Token"
+        default "change-me"
+        help
+            Shared Bearer token matching DEVICE_AUTH_TOKEN in Cloudflare Workers.
+
+    config VENDING_ADC_DIVIDER_MILLI
+        int "Battery Voltage Divider Ratio (x1000)"
+        default 5700
+        range 1000 20000
+        help
+            Voltage divider ratio multiplied by 1000.
+            For 470 kOhm (top) and 100 kOhm (bottom), (470 + 100) / 100 = 5.7 -> 5700.
+
+    choice VENDING_HALL_MODE
+        prompt "Hall Effect Rotation Detection Mode"
+        default VENDING_HALL_MODE_LEAVE_THEN_RETURN
+        help
+            Choose how the Hall effect sensor detects a completed handle rotation.
+
+        config VENDING_HALL_MODE_LEAVE_THEN_RETURN
+            bool "HOME_LEAVE_THEN_RETURN (magnet rests at home)"
+            help
+                If magnet is present at start, require NO_MAGNET >= 100 ms to arm,
+                then require MAGNET_DETECTED >= 30 ms to confirm full rotation.
+
+        config VENDING_HALL_MODE_END_OF_TURN
+            bool "END_OF_TURN_TRIGGER (magnet only at end of turn)"
+            help
+                Immediately arm and trigger once MAGNET_DETECTED >= 30 ms.
+    endchoice
+
+endmenu

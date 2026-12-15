@@ -1,0 +1,29 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "qr-vending-controller",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-04-01",
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "DEVICE_DO",
+        "class_name": "DeviceDurableObject"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["DeviceDurableObject"]
+    }
+  ],
+  "vars": {
+    "DEFAULT_DEVICE_ID": "box1"
+  }
+  // Configure the following secrets via `wrangler secret put <NAME>` or the Cloudflare Dashboard:
+  // - DEVICE_AUTH_TOKEN     : Shared Bearer token for ESP32 WebSocket auth
+  // - STRIPE_SECRET_KEY     : Stripe secret key (sk_live_... or sk_test_...) for automatic refunds
+  // - STRIPE_WEBHOOK_SECRET : Stripe webhook signing secret (whsec_...)
+  // - STRIPE_PAYMENT_LINK   : Stripe Payment Link URL (https://buy.stripe.com/...)
+  // - NTFY_TOPIC            : Private ntfy.sh topic string for push alerts
+}

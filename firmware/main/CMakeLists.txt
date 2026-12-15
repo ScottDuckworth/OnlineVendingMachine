@@ -1,0 +1,23 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "battery_adc.c"
+        "solenoid.c"
+        "hall_sensor.c"
+        "ws_client.c"
+    INCLUDE_DIRS
+        "."
+    REQUIRES
+        esp_adc
+        esp_driver_gpio
+        esp_driver_ledc
+        esp_event
+        esp_netif
+        esp_pm
+        esp_timer
+        esp_wifi
+        json
+        mbedtls
+        nvs_flash
+        esp_websocket_client
+)
