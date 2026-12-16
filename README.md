@@ -164,3 +164,22 @@ The Worker includes a gated `POST /test/unlock/:deviceId` route that bypasses St
 ### Option 3: Firmware-Only Serial Monitoring
 
 Connect the XIAO ESP32-C6 via USB-C and run `idf.py -p COMx monitor` from `firmware/` to watch live logs for Wi-Fi connection, Wi-Fi 6 iTWT negotiation, SNTP sync, battery ADC readings, WebSocket heartbeats, solenoid pull-in/hold PWM transitions, and Hall sensor arm/trigger events.
+
+---
+
+## System Wiring Schematic
+
+![QR-Activated Vending Controller System Wiring Schematic](docs/wiring-schematic.svg)
+
+### Bill of Materials & Pinout Summary
+
+| Component | Value / Part | Connection |
+| :--- | :--- | :--- |
+| **Microcontroller** | Seeed Studio XIAO ESP32-C6 | Powered via `3V3` pin directly from 3.3 V PFM buck (bypasses on-board LDO) |
+| **Battery & Fuse** | 3S LiPo (9.9–12.6 V) + **F1** 3 A–5 A inline fuse | `VBAT+` through fuse to Buck `VIN`, D4184 `VIN+`, Solenoid `+`, and `R1` |
+| **3.3 V Regulator** | Low-Iq 3.3 V PFM Buck Converter | `VIN` ← fused `VBAT+`; `VOUT` → XIAO `3V3`, Hall `VCC`, and IR RX/TX `VCC` |
+| **Battery Sense Divider** | **R1** `470 kΩ` (1%), **R2** `100 kΩ` (1%), **C1** `100 nF` | Midpoint (`VBAT / 5.7`) → XIAO **`D0` / `A0` (`GPIO0`)**; `C1` parallel to `R2` |
+| **Solenoid Drive** | D4184 Optoisolated MOSFET Module + **C2** `470–1000 µF / 16 V` | `TRIG` ← XIAO **`D4` (`GPIO22`)** (1.5 kHz PWM); `C2` across `VBAT+`/`GND` near module |
+| **12 V Solenoid & Flyback** | 12 V Latch Solenoid + **D1** `1N4007` (or `1N5819`) | Coil between `VBAT+` and D4184 `OUT-`; `D1` cathode to `VBAT+`, anode to `OUT-` |
+| **Hall Rotation Sensor** | A3144 / 3144E Open-Collector Hall Switch (active LOW) | `VCC` → `3.3 V`; `GND` → `Q1` Collector; `OUT` → XIAO **`D3` (`GPIO21`)** (internal pull-up) |
+| **IR Break-Beam & Switch** | NPN IR Receiver + Emitter + **Q1** `2N2222` + **R3** `1 kΩ` | RX/TX `VCC` → `3.3 V`; RX/TX `GND` → `Q1` Collector; `Q1` Emitter → `GND`; `Q1` Base ← `R3` ← **`D1` (`GPIO1`)**; RX `OUT` → **`D2` (`GPIO2`)** (internal pull-up, active LOW) |
