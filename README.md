@@ -82,7 +82,7 @@ Click the button below to deploy the `cloud/` Worker to your free Cloudflare acc
 
 You do not need a computer or app to configure Wi-Fi or your Cloudflare settings on the machine:
 
-1. Power on the vending controller. On a fresh board (or anytime you hold the XIAO ESP32-C6's **BOOT** button for 2 seconds while powering on/resetting), it broadcasts a temporary setup Wi-Fi network named **`VendingSetup-XXXX`**.
+1. Power on the vending controller. On a fresh board (or anytime you hold the XIAO ESP32-C6's **BOOT** button for 2 seconds while powering on/resetting), its built-in yellow user LED (`GPIO15`) **blinks at 1 Hz** and it broadcasts a temporary setup Wi-Fi network named **`VendingSetup-XXXX`**.
 2. Join **`VendingSetup-XXXX`** from any iPhone or Android phone. A setup page will pop up automatically (if not, open `http://192.168.4.1` in your browser).
 3. Enter:
    - Your **2.4 GHz Wi-Fi Network Name** and **Password**

@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "device_config.h"
+#include "driver/gpio.h"
 #include "esp_event.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
@@ -25,6 +26,8 @@
 #define PORTAL_REBOOT_US     (1500ULL * 1000ULL)                /* 1.5 seconds */
 #define DNS_PORT             53
 #define MAX_POST_BODY_LEN    1024
+#define XIAO_USER_LED_GPIO   GPIO_NUM_15 /* Built-in yellow user LED (active LOW) */
+#define PORTAL_BLINK_MS      500
 
 static const char *TAG = "captive_portal";
 
@@ -35,6 +38,7 @@ static void timeout_cb(void *arg)
 {
     (void)arg;
     ESP_LOGW(TAG, "Captive portal timed out after 5 minutes — entering deep sleep to save battery");
+    gpio_set_level(XIAO_USER_LED_GPIO, 1); /* LED OFF (active LOW) */
     esp_wifi_stop();
     esp_deep_sleep_start();
 }
@@ -43,6 +47,7 @@ static void reboot_cb(void *arg)
 {
     (void)arg;
     ESP_LOGI(TAG, "Restarting into normal mode with saved configuration...");
+    gpio_set_level(XIAO_USER_LED_GPIO, 1); /* LED OFF (active LOW) */
     esp_restart();
 }
 
@@ -416,8 +421,21 @@ void captive_portal_run(void)
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &save_uri));
     ESP_ERROR_CHECK(httpd_register_err_handler(server, HTTPD_404_NOT_FOUND, handle_404_redirect));
 
-    /* Wait until user saves (reboots) or 5-min timeout enters deep sleep */
+    /* Configure built-in XIAO ESP32-C6 user LED (GPIO15, active LOW) to blink while portal is active */
+    gpio_config_t led_cfg = {
+        .pin_bit_mask = (1ULL << XIAO_USER_LED_GPIO),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&led_cfg);
+
+    /* Blink LED at 1 Hz until user saves (reboots) or 5-min timeout enters deep sleep */
+    bool led_on = true;
     while (true) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        gpio_set_level(XIAO_USER_LED_GPIO, led_on ? 0 : 1);
+        led_on = !led_on;
+        vTaskDelay(pdMS_TO_TICKS(PORTAL_BLINK_MS));
     }
 }
