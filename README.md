@@ -49,11 +49,8 @@ Click the button below to deploy the `cloud/` Worker to your free Cloudflare acc
 1. Install the free **ntfy** app on your phone:
    - [iOS App Store](https://apps.apple.com/us/app/ntfy/id1625396347)
    - [Google Play Store](https://play.google.com/store/apps/details?id=io.heckel.ntfy)
-2. Pick a long, random, hard-to-guess topic name (treat it like a password), for example:
-   ```text
-   vending-box1-9f3a8c2e7b41
-   ```
-3. Open the **ntfy** app, tap **+**, enter that exact topic name, and tap **Subscribe**.
+2. Open the **ntfy** app, tap **+**, and tap **Generate name** to create a random private topic name (or type your own long, hard-to-guess name like `vending-box1-9f3a8c2e7b41` — treat it like a password).
+3. Tap **Subscribe**, and copy/note the exact topic name for Step 5 below.
 4. You will now receive instant phone alerts for:
    - Completed purchases (device ID, amount, and battery voltage)
    - Automatic refunds (timeout, offline, or lost connection)
