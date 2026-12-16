@@ -16,7 +16,7 @@ Boot-strapping pins (`GPIO4`, `GPIO5`, `GPIO8`, `GPIO9`, `GPIO15`) are avoided f
 
 ## Key Features
 
-- **Wi-Fi 6 Individual Target Wake Time (iTWT):** Negotiates an announced, trigger-enabled iTWT schedule (~2.1 s wake interval by default, configurable in `menuconfig`) with 802.11ax routers for ~0.5–1.0 mA idle current while keeping unlock latency well inside the 10 s Stage 1 ACK window. Automatically suspends iTWT during an active dispense and falls back gracefully to `WIFI_PS_MIN_MODEM` + Automatic Light Sleep on non-Wi-Fi-6 routers.
+- **Wi-Fi 6 Individual Target Wake Time (iTWT):** Negotiates an announced, trigger-enabled iTWT schedule (~1.05 s wake interval, ~16.4 ms min wake duration by default, configurable in `menuconfig`) with 802.11ax routers for ~0.8–1.2 mA idle current at 3.3 V (~0.3–0.45 mA from 3S LiPo) while keeping unlock latency snappy (~0.5 s average). Automatically suspends iTWT during an active dispense and falls back gracefully to `WIFI_PS_MIN_MODEM` + Automatic Light Sleep on non-Wi-Fi-6 routers.
 - **Wi-Fi Captive Portal (`captive_portal.c`, `device_config.c`):** On a fresh flash (or when holding the XIAO's on-board `BOOT` button on `GPIO9` for 2 seconds at power-on/reset), starts a temporary open AP (`VendingSetup-XXXX`) with a DNS captive portal and mobile web form at `http://192.168.4.1` to configure Wi-Fi SSID/password, Cloudflare Worker URL, Device ID, and Auth Token into NVS flash. Shuts down completely on save (reboot) or after 5 minutes of inactivity (deep sleep) for 0 µA battery overhead during normal operation.
 - **Low Power:** Dynamic Frequency Scaling (160 MHz / 40 MHz), FreeRTOS Tickless Idle, Automatic Light Sleep, and `WIFI_PS_MIN_MODEM`.
 - **Hit-and-Hold Solenoid Driver (`solenoid.c`):** 100% duty cycle for 200 ms pull-in, then 30% duty cycle hold at 1.5 kHz, backed by a hard-capped 65 s `esp_timer` safety shutoff.
@@ -41,7 +41,7 @@ Boot-strapping pins (`GPIO4`, `GPIO5`, `GPIO8`, `GPIO9`, `GPIO15`) are avoided f
    idf.py menuconfig
    ```
    Open **QR Vending Controller Configuration** to adjust:
-   - **Wi-Fi 6 iTWT** enable, wake interval exponent/mantissa (default ~2.1 s), and minimum wake duration
+   - **Wi-Fi 6 iTWT** enable, wake interval exponent/mantissa (default ~1.05 s), and minimum wake duration (default ~16.4 ms)
    - **External U.FL Antenna** toggle (default: built-in ceramic antenna)
    - **Battery Voltage Divider Ratio (x1000)** (default `5700` for 470 kΩ / 100 kΩ)
    - **Hall Effect Rotation Detection Mode** (`HOME_LEAVE_THEN_RETURN` or `END_OF_TURN_TRIGGER`)

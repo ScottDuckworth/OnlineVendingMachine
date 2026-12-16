@@ -72,25 +72,25 @@ menu "QR Vending Controller Configuration"
         range 0 31
         help
             Wake interval = mantissa * 2^(exponent) microseconds.
-            Default: 2048 * 2^10 us = ~2.10 seconds.
+            Default: 1024 * 2^10 us = ~1.05 seconds.
 
     config VENDING_ITWT_WAKE_INVL_MANT
         int "iTWT Wake Interval Mantissa (1-65535)"
         depends on VENDING_ITWT_ENABLE
-        default 2048
+        default 1024
         range 1 65535
         help
             Wake interval = mantissa * 2^(exponent) microseconds.
-            Default: 2048 * 2^10 us = ~2.10 seconds (well inside 10s ACK timeout).
+            Default: 1024 * 2^10 us = ~1.05 seconds (snappy unlock + multi-month battery).
 
     config VENDING_ITWT_MIN_WAKE_DURA
         int "iTWT Minimum Wake Duration (units of 256 us, 1-255)"
         depends on VENDING_ITWT_ENABLE
-        default 255
+        default 64
         range 1 255
         help
             Nominal minimum wake duration per TWT service period in units of 256 us.
-            Default: 255 (~65.3 ms).
+            Default: 64 (~16.4 ms).
 
     config VENDING_USE_EXTERNAL_ANTENNA
         bool "Use External U.FL Antenna (XIAO ESP32-C6)"

@@ -190,7 +190,7 @@ Avoid boot-strapping pins (`GPIO4`, `GPIO5`, `GPIO8`, `GPIO9`, `GPIO15`) for ext
 * Set Wi-Fi power save to `WIFI_PS_MIN_MODEM` as the baseline.
 * **Wi-Fi 6 Individual Target Wake Time (iTWT):**
   * After obtaining an IP on a Wi-Fi 6 (802.11ax) AP, negotiate an iTWT agreement via `esp_wifi_sta_itwt_setup()` (`TWT_REQUEST`, trigger-enabled, announced, flow ID `0`).
-  * Default wake interval: **~2.1 seconds** (`wake_invl_expn = 10`, `wake_invl_mant = 2048`, `min_wake_dura = 255` ≈ 65 ms), configurable in `Kconfig`. This keeps average idle current around ~0.5–1.0 mA while keeping worst-case unlock latency well inside the 10-second Stage 1 ACK window.
+  * Default wake interval: **~1.05 seconds** (`wake_invl_expn = 10`, `wake_invl_mant = 1024`, `min_wake_dura = 64` ≈ 16.4 ms), configurable in `Kconfig`. This keeps average idle current around ~0.8–1.2 mA at 3.3V (~0.3–0.45 mA from 3S LiPo) while keeping unlock latency snappy (~0.5 s average, well inside the 10-second Stage 1 ACK window).
   * Handle `WIFI_EVENT_ITWT_SETUP`, `WIFI_EVENT_ITWT_TEARDOWN`, and `WIFI_EVENT_ITWT_SUSPEND`, and re-negotiate iTWT after Wi-Fi reconnects.
   * **Graceful fallback:** If connected to a non-Wi-Fi-6 AP or if the AP rejects iTWT, log a warning and continue seamlessly using standard `WIFI_PS_MIN_MODEM` + Automatic Light Sleep.
   * Optionally suspend iTWT (`esp_wifi_sta_itwt_suspend`) during an active dispense so `ack` and `result` frames transmit immediately with minimal latency.
