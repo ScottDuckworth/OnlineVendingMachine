@@ -481,6 +481,27 @@ export class DeviceDurableObject extends DurableObject<Env> {
       return { status: existing[0].state, duplicate: true };
     }
 
+    // Reject concurrent payments while another dispense is already in progress
+    // without disturbing the active session, WebSocket, or alarm.
+    if (this.getActiveDispense() !== null) {
+      this.ctx.storage.sql.exec(
+        "INSERT INTO events (event_id, payment_intent, state, created_at, device_id, amount_total, currency) VALUES (?, ?, 'refunded_busy', ?, ?, ?, ?)",
+        eventId,
+        paymentIntent,
+        now,
+        deviceId,
+        amountTotal,
+        currency
+      );
+      await this.refundAndNotify(
+        paymentIntent,
+        eventId,
+        "device_busy",
+        "Payment received while another dispense was already in progress"
+      );
+      return { status: "refunded_busy" };
+    }
+
     const sockets = this.ctx.getWebSockets();
     if (sockets.length === 0) {
       this.ctx.storage.sql.exec(

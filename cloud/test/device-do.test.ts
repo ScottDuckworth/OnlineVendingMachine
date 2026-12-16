@@ -197,6 +197,52 @@ describe("DeviceDurableObject dispense state machine & idempotency", () => {
     expect(ws.sent).toHaveLength(1);
   });
 
+  it("immediately refunds a concurrent second payment (refunded_busy) without disturbing the active dispense", async () => {
+    const { deviceDo, harness, stripeCalls, ntfyCalls, connectDevice, getNow } =
+      createTestSetup();
+    const ws = await connectDevice(11.9);
+
+    // Person A pays and device ACKs
+    await deviceDo.handleDispense({
+      eventId: "evt_A",
+      paymentIntent: "pi_A",
+      deviceId: "box1",
+      amountTotal: 100,
+      currency: "usd",
+    });
+    await deviceDo.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "ack", id: "evt_A" })
+    );
+    const alarmForA = harness.getScheduledAlarm();
+    expect(alarmForA).toBe(getNow() + TURN_TIMEOUT_MS);
+
+    // Person B finishes paying while Person A is still turning the handle
+    const resB = await deviceDo.handleDispense({
+      eventId: "evt_B",
+      paymentIntent: "pi_B",
+      deviceId: "box1",
+      amountTotal: 100,
+      currency: "usd",
+    });
+
+    expect(resB).toEqual({ status: "refunded_busy" });
+    expect(harness.sql.events.get("evt_B")?.state).toBe("refunded_busy");
+    expect(ws.sent).toHaveLength(1); // No second unlock sent
+    expect(harness.getScheduledAlarm()).toBe(alarmForA); // Person A's alarm untouched
+    expect(stripeCalls).toHaveLength(1);
+    expect(stripeCalls[0].body).toContain("payment_intent=pi_B");
+    expect(ntfyCalls).toHaveLength(1);
+
+    // Person A finishes turning the handle normally
+    await deviceDo.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "result", id: "evt_A", status: "dispensed", vbat: 11.85 })
+    );
+    expect(harness.sql.events.get("evt_A")?.state).toBe("dispensed");
+    expect(stripeCalls).toHaveLength(1); // Still only Person B was refunded
+  });
+
   it("completes happy path: unlock -> ack -> result(dispensed) with purchase ntfy alert and no refund", async () => {
     const { deviceDo, harness, stripeCalls, ntfyCalls, connectDevice, getNow } =
       createTestSetup();

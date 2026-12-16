@@ -139,6 +139,7 @@ Create a single Git repository with the following layout:
 * **Two-Stage Dispense State Machine (using Durable Object Alarms):**
 1. **`pending_ack` (10s Alarm):**
 * Deduplicate `event_id`. If already processed, return.
+* If another dispense is already active (`pending_ack` or `waiting_for_turn`), immediately insert row with `state = 'refunded_busy'`, issue Stripe refund, and notify `ntfy.sh` without disturbing the active dispense, WebSocket, or alarm.
 * Insert row with `state = 'pending_ack'`, send `unlock` JSON over active WebSocket, set DO Alarm for `now + 10_000`.
 * If no active WebSocket exists, immediately refund via Stripe API and notify `ntfy.sh`.
 
@@ -256,6 +257,7 @@ Include a clear, non-technical setup guide covering:
 * Stripe HMAC-SHA256 signature verification (valid, invalid, expired timestamp).
 * `/pay/:deviceId` gate logic (online + good battery → 302; offline, stale, low battery, or in-use → 503 with `Cache-Control: no-store`).
 * Duplicate Stripe webhook `event.id` is ignored.
+* Concurrent payment while a dispense is active is immediately marked `refunded_busy` and refunded via Stripe without disturbing the active session.
 * Stage 1 (10s no-ACK) and Stage 2 (70s no-result) alarms trigger Stripe refund + `ntfy.sh` alert.
 * Successful dispense (`result` with `status: "dispensed"`) sends a `default`-priority purchase notification to `ntfy.sh` with no Stripe refund.
 * Battery hysteresis requires 2 consecutive low readings (`< 11.1V` / `< 10.5V`) and resets at `>= 11.7V`.
