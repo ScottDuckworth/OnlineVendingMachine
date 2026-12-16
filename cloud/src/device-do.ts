@@ -40,11 +40,12 @@ export const MIN_OPERATING_VBAT = 10.8;
 export const LOW_BATTERY_THRESHOLD = 11.1;
 export const CRITICAL_BATTERY_THRESHOLD = 10.5;
 export const BATTERY_RESET_THRESHOLD = 11.7;
+export const EMPTY_LOCKOUT_THRESHOLD = 2;
 
 type DeviceInboundMessage =
   | { type: "telemetry"; vbat: number }
   | { type: "ack"; id: string }
-  | { type: "result"; id: string; status: "dispensed" | "timeout"; vbat?: number };
+  | { type: "result"; id: string; status: "dispensed" | "timeout" | "no_dispense"; vbat?: number };
 
 export class DeviceDurableObject extends DurableObject<Env> {
   private readonly fetchImpl: typeof fetch;
@@ -407,6 +408,11 @@ export class DeviceDurableObject extends DurableObject<Env> {
       return Response.json(result);
     }
 
+    if (url.pathname === "/admin/clear-empty" && request.method === "POST") {
+      this.clearEmptyLockout();
+      return Response.json({ ok: true, isEmpty: false });
+    }
+
     return new Response("Not Found", { status: 404 });
   }
 
@@ -440,16 +446,23 @@ export class DeviceDurableObject extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  public clearEmptyLockout(): void {
+    const prev = this.getAlertRow("empty_lockout");
+    this.setAlertRow("empty_lockout", 0, prev.last_sent_at, 0);
+  }
+
   public getHealthStatus(deviceId: string): DeviceHealthStatus {
     const now = this.nowFn();
     const sockets = this.ctx.getWebSockets();
     const state = this.readDeviceState();
     const active = this.getActiveDispense();
+    const emptyAlert = this.getAlertRow("empty_lockout");
 
     const isOnline = sockets.length > 0;
     const isFresh = state.lastSeen > 0 && now - state.lastSeen < FRESHNESS_WINDOW_MS;
     const hasBattery = state.vbat !== null && state.vbat >= MIN_OPERATING_VBAT;
     const inUse = active !== null;
+    const isEmpty = emptyAlert.active === 1;
 
     return {
       deviceId,
@@ -457,6 +470,7 @@ export class DeviceDurableObject extends DurableObject<Env> {
       isFresh,
       hasBattery,
       inUse,
+      isEmpty,
       vbat: state.vbat,
       lastSeen: state.lastSeen,
       activeState: active ? active.state : null,
@@ -619,7 +633,9 @@ export class DeviceDurableObject extends DurableObject<Env> {
     if (
       parsed.type === "result" &&
       typeof parsed.id === "string" &&
-      (parsed.status === "dispensed" || parsed.status === "timeout")
+      (parsed.status === "dispensed" ||
+        parsed.status === "timeout" ||
+        parsed.status === "no_dispense")
     ) {
       const nextVbat =
         typeof parsed.vbat === "number" && Number.isFinite(parsed.vbat)
@@ -652,12 +668,36 @@ export class DeviceDurableObject extends DurableObject<Env> {
             "UPDATE events SET state = 'dispensed' WHERE event_id = ?",
             parsed.id
           );
+          this.clearEmptyLockout();
           await this.notifyPurchaseDispensed(
             rows[0].payment_intent,
             rows[0].device_id,
             rows[0].amount_total,
             rows[0].currency,
             nextVbat
+          );
+        } else if (parsed.status === "no_dispense") {
+          this.ctx.storage.sql.exec(
+            "UPDATE events SET state = 'refunded_no_dispense' WHERE event_id = ?",
+            parsed.id
+          );
+          const prevEmpty = this.getAlertRow("empty_lockout");
+          const nextCount = prevEmpty.count + 1;
+          const lockedOut = nextCount >= EMPTY_LOCKOUT_THRESHOLD;
+          this.setAlertRow(
+            "empty_lockout",
+            nextCount,
+            lockedOut ? now : prevEmpty.last_sent_at,
+            lockedOut ? 1 : 0
+          );
+          const reasonMsg = lockedOut
+            ? `Handle was turned but no item crossed the IR sensor (${nextCount} consecutive) — machine is now OUT OF SERVICE until refilled/cleared`
+            : "Handle was turned but no item crossed the IR sensor — machine may be empty or jammed";
+          await this.refundAndNotify(
+            rows[0].payment_intent,
+            parsed.id,
+            "no_dispense",
+            reasonMsg
           );
         } else {
           this.ctx.storage.sql.exec(

@@ -1,0 +1,43 @@
+#pragma once
+
+#include <stdbool.h>
+#include "esp_err.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef void (*ir_drop_cb_t)(void *user_ctx);
+
+/**
+ * Initialize IR break-beam sensor GPIOs (XIAO ESP32-C6):
+ * - GPIO1 (D1): 2N2222 base power-gate (LOW during sleep for 0 uA draw)
+ * - GPIO2 (D2): NPN collector output with internal pull-up
+ */
+esp_err_t ir_sensor_init(void);
+
+/**
+ * Power on the IR break-beam sensor via 2N2222 (GPIO1 HIGH), wait 20 ms for
+ * stabilization, then arm GPIO interrupt detection on GPIO2.
+ *
+ * When a beam break >= 2 ms is detected, latches broken=true and invokes
+ * on_drop(user_ctx) once (if non-NULL).
+ */
+esp_err_t ir_sensor_start(ir_drop_cb_t on_drop, void *user_ctx);
+
+/**
+ * Returns true if a valid beam break was latched during the current/last
+ * active session since ir_sensor_start().
+ */
+bool ir_sensor_was_broken(void);
+
+/**
+ * Disable interrupts, stop timers, and immediately power off the 2N2222
+ * power-gate (GPIO1 LOW). Does NOT clear the latched broken state until the
+ * next ir_sensor_start().
+ */
+void ir_sensor_stop(void);
+
+#ifdef __cplusplus
+}
+#endif

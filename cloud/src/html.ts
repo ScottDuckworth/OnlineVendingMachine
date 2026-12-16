@@ -8,6 +8,7 @@ export interface DeviceHealthStatus {
   isFresh: boolean;
   hasBattery: boolean;
   inUse: boolean;
+  isEmpty: boolean;
   vbat: number | null;
   lastSeen: number;
   activeState: string | null;
@@ -225,9 +226,20 @@ export function renderStatusPage(
   status: DeviceHealthStatus,
   nowMs: number = Date.now()
 ): string {
-  const ready = status.isOnline && status.isFresh && status.hasBattery && !status.inUse;
+  const ready =
+    status.isOnline &&
+    status.isFresh &&
+    status.hasBattery &&
+    !status.inUse &&
+    !status.isEmpty;
   const accent = ready ? "#15803d" : status.inUse ? "#d97706" : "#c62828";
-  const badgeText = ready ? "Ready" : status.inUse ? "In Use" : "Unavailable";
+  const badgeText = ready
+    ? "Ready"
+    : status.inUse
+      ? "In Use"
+      : status.isEmpty
+        ? "Empty / Out of Service"
+        : "Unavailable";
 
   const battPct = status.vbat !== null ? estimate3SLipoPercent(status.vbat) : null;
   const battColor =
@@ -257,6 +269,7 @@ export function renderStatusPage(
        <div class="row"><span class="label">WebSocket</span><span class="val">${status.isOnline ? "Online" : "Offline"}</span></div>
        <div class="row"><span class="label">Heartbeat Fresh</span><span class="val">${status.isFresh ? "Yes" : "Stale"}</span></div>
        <div class="row"><span class="label">Battery (3S LiPo)</span><span class="val">${escapeHtml(vbatText)}<span class="sub">${status.hasBattery ? "OK" : "Low — swap soon"}</span></span></div>
+       <div class="row"><span class="label">Chute / Inventory</span><span class="val">${status.isEmpty ? "Empty / Jammed" : "OK"}</span></div>
        <div class="row"><span class="label">Session</span><span class="val">${escapeHtml(status.activeState ?? "Idle")}</span></div>
        <div class="row"><span class="label">Last Seen</span><span class="val">${escapeHtml(relLastSeen)}${isoLastSeen ? `<span class="sub">${escapeHtml(isoLastSeen)}</span>` : ""}</span></div>
      </div>`

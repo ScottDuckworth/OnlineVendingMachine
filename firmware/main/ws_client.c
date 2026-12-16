@@ -16,6 +16,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "hall_sensor.h"
+#include "ir_sensor.h"
 #include "sdkconfig.h"
 #include "solenoid.h"
 
@@ -39,6 +40,7 @@ static esp_timer_handle_t s_ping_timer = NULL;
 static esp_timer_handle_t s_telemetry_timer = NULL;
 static esp_timer_handle_t s_reconnect_timer = NULL;
 static esp_timer_handle_t s_result_timer = NULL;
+static esp_timer_handle_t s_drop_wait_timer = NULL;
 
 static uint32_t s_reconnect_backoff_ms = WS_RECONNECT_MIN_MS;
 static bool s_connected = false;
@@ -47,11 +49,18 @@ static bool s_connected = false;
 static char s_seen_ids[EVENT_RING_SIZE][EVENT_ID_MAX_LEN];
 static size_t s_seen_head = 0;
 
+typedef enum {
+    DISPENSE_RESULT_DISPENSED = 0,
+    DISPENSE_RESULT_TIMEOUT,
+    DISPENSE_RESULT_NO_DISPENSE,
+} dispense_result_t;
+
 /* Active dispense session state */
 static bool s_dispense_active = false;
+static bool s_waiting_for_drop = false;
 static char s_active_event_id[EVENT_ID_MAX_LEN];
 static char s_pending_result_event_id[EVENT_ID_MAX_LEN];
-static bool s_pending_result_dispensed = false;
+static dispense_result_t s_pending_result = DISPENSE_RESULT_TIMEOUT;
 
 static char s_uri_buf[300];
 static char s_header_buf[200];
@@ -147,30 +156,44 @@ static void schedule_reconnect(void)
     esp_timer_start_once(s_reconnect_timer, (uint64_t)delay_ms * 1000ULL);
 }
 
+static const char *dispense_result_str(dispense_result_t res)
+{
+    switch (res) {
+    case DISPENSE_RESULT_DISPENSED:
+        return "dispensed";
+    case DISPENSE_RESULT_NO_DISPENSE:
+        return "no_dispense";
+    case DISPENSE_RESULT_TIMEOUT:
+    default:
+        return "timeout";
+    }
+}
+
 static void post_dispense_result_timer_cb(void *arg)
 {
     (void)arg;
     char event_id[EVENT_ID_MAX_LEN];
-    bool dispensed = false;
+    dispense_result_t res = DISPENSE_RESULT_TIMEOUT;
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
     snprintf(event_id, sizeof(event_id), "%s", s_pending_result_event_id);
-    dispensed = s_pending_result_dispensed;
+    res = s_pending_result;
     xSemaphoreGive(s_lock);
 
     float vbat = 0.0f;
     esp_err_t err = battery_adc_read_volts(&vbat);
     float rounded = (err == ESP_OK) ? (roundf(vbat * 100.0f) / 100.0f) : 0.0f;
+    const char *status_str = dispense_result_str(res);
 
     char msg[192];
     if (err == ESP_OK) {
         snprintf(msg, sizeof(msg),
                  "{\"type\":\"result\",\"id\":\"%s\",\"status\":\"%s\",\"vbat\":%.2f}",
-                 event_id, dispensed ? "dispensed" : "timeout", (double)rounded);
+                 event_id, status_str, (double)rounded);
     } else {
         snprintf(msg, sizeof(msg),
                  "{\"type\":\"result\",\"id\":\"%s\",\"status\":\"%s\"}",
-                 event_id, dispensed ? "dispensed" : "timeout");
+                 event_id, status_str);
     }
 
     ESP_LOGI(TAG, "Sending dispense result: %s", msg);
@@ -187,7 +210,7 @@ static void post_dispense_result_timer_cb(void *arg)
     vending_itwt_suspend(1);
 }
 
-static void finish_dispense(bool dispensed)
+static void finish_dispense(dispense_result_t res)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (!s_dispense_active) {
@@ -196,12 +219,17 @@ static void finish_dispense(bool dispensed)
     }
 
     s_dispense_active = false;
+    s_waiting_for_drop = false;
     snprintf(s_pending_result_event_id, sizeof(s_pending_result_event_id), "%s", s_active_event_id);
-    s_pending_result_dispensed = dispensed;
+    s_pending_result = res;
     s_active_event_id[0] = '\0';
     xSemaphoreGive(s_lock);
 
-    /* Ensure both Hall sensor and solenoid are immediately turned off */
+    /* Ensure drop wait timer, IR sensor, Hall sensor, and solenoid are all turned off */
+    if (s_drop_wait_timer != NULL) {
+        esp_timer_stop(s_drop_wait_timer);
+    }
+    ir_sensor_stop();
     hall_sensor_stop();
     solenoid_lock();
 
@@ -210,18 +238,79 @@ static void finish_dispense(bool dispensed)
     esp_timer_start_once(s_result_timer, WS_POST_DISPENSE_REST_US);
 }
 
+static void drop_wait_timer_cb(void *arg)
+{
+    (void)arg;
+    if (ir_sensor_was_broken()) {
+        ESP_LOGI(TAG, "Item drop detected just before post-turn window expired");
+        finish_dispense(DISPENSE_RESULT_DISPENSED);
+    } else {
+        ESP_LOGW(TAG, "No item detected by IR break-beam after handle rotation");
+        finish_dispense(DISPENSE_RESULT_NO_DISPENSE);
+    }
+}
+
+#if CONFIG_VENDING_IR_SENSOR_ENABLE
+static void on_ir_drop(void *user_ctx)
+{
+    (void)user_ctx;
+    bool waiting = false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    waiting = s_dispense_active && s_waiting_for_drop;
+    xSemaphoreGive(s_lock);
+
+    if (waiting) {
+        ESP_LOGI(TAG, "Item drop verified during post-turn window");
+        finish_dispense(DISPENSE_RESULT_DISPENSED);
+    }
+}
+#endif
+
 static void on_hall_rotation(void *user_ctx)
 {
     (void)user_ctx;
-    ESP_LOGI(TAG, "Dispense complete (handle rotation detected)");
-    finish_dispense(true);
+    /* Immediately lock solenoid and power off Hall sensor so no second turn is possible */
+    hall_sensor_stop();
+    solenoid_lock();
+
+#if CONFIG_VENDING_IR_SENSOR_ENABLE
+    if (ir_sensor_was_broken()) {
+        ESP_LOGI(TAG, "Dispense complete (handle rotated + IR beam already broken)");
+        finish_dispense(DISPENSE_RESULT_DISPENSED);
+        return;
+    }
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (!s_dispense_active) {
+        xSemaphoreGive(s_lock);
+        ir_sensor_stop();
+        return;
+    }
+    s_waiting_for_drop = true;
+    xSemaphoreGive(s_lock);
+
+    ESP_LOGI(TAG, "Handle rotated — waiting up to %d ms for IR break-beam drop",
+             CONFIG_VENDING_IR_POST_TURN_MS);
+    esp_timer_stop(s_drop_wait_timer);
+    esp_timer_start_once(s_drop_wait_timer, (uint64_t)CONFIG_VENDING_IR_POST_TURN_MS * 1000ULL);
+#else
+    ESP_LOGI(TAG, "Dispense complete (handle rotation detected; IR verification disabled)");
+    finish_dispense(DISPENSE_RESULT_DISPENSED);
+#endif
 }
 
 static void on_solenoid_timeout(void *user_ctx)
 {
     (void)user_ctx;
+#if CONFIG_VENDING_IR_SENSOR_ENABLE
+    if (ir_sensor_was_broken()) {
+        ESP_LOGW(TAG, "60s timer expired but IR beam was broken — reporting dispensed");
+        finish_dispense(DISPENSE_RESULT_DISPENSED);
+        return;
+    }
+#endif
     ESP_LOGW(TAG, "Dispense timed out (60s safety limit)");
-    finish_dispense(false);
+    finish_dispense(DISPENSE_RESULT_TIMEOUT);
 }
 
 static void handle_unlock_command(const char *event_id, uint32_t timeout_ms)
@@ -241,15 +330,30 @@ static void handle_unlock_command(const char *event_id, uint32_t timeout_ms)
 
     record_event_id(event_id);
     s_dispense_active = true;
+    s_waiting_for_drop = false;
     snprintf(s_active_event_id, sizeof(s_active_event_id), "%s", event_id);
     xSemaphoreGive(s_lock);
 
     /* Suspend iTWT for the dispense window so ACK and result send without TWT delay */
     vending_itwt_suspend(timeout_ms + 5000U);
 
-    esp_err_t err = hall_sensor_start(on_hall_rotation, NULL);
+    esp_err_t err = ESP_OK;
+#if CONFIG_VENDING_IR_SENSOR_ENABLE
+    err = ir_sensor_start(on_ir_drop, NULL);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "ir_sensor_start failed: %s", esp_err_to_name(err));
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_dispense_active = false;
+        s_active_event_id[0] = '\0';
+        xSemaphoreGive(s_lock);
+        return;
+    }
+#endif
+
+    err = hall_sensor_start(on_hall_rotation, NULL);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "hall_sensor_start failed: %s", esp_err_to_name(err));
+        ir_sensor_stop();
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_dispense_active = false;
         s_active_event_id[0] = '\0';
@@ -260,6 +364,7 @@ static void handle_unlock_command(const char *event_id, uint32_t timeout_ms)
     err = solenoid_unlock(timeout_ms, on_solenoid_timeout, NULL);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "solenoid_unlock failed: %s", esp_err_to_name(err));
+        ir_sensor_stop();
         hall_sensor_stop();
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_dispense_active = false;
@@ -412,6 +517,17 @@ esp_err_t ws_client_start(void)
         .skip_unhandled_events = false,
     };
     err = esp_timer_create(&res_args, &s_result_timer);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    esp_timer_create_args_t drop_args = {
+        .callback = drop_wait_timer_cb,
+        .name = "ws_drop_wait",
+        .dispatch_method = ESP_TIMER_TASK,
+        .skip_unhandled_events = false,
+    };
+    err = esp_timer_create(&drop_args, &s_drop_wait_timer);
     if (err != ESP_OK) {
         return err;
     }

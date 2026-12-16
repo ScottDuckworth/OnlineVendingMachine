@@ -4,6 +4,7 @@ idf_component_register(
         "battery_adc.c"
         "solenoid.c"
         "hall_sensor.c"
+        "ir_sensor.c"
         "ws_client.c"
         "device_config.c"
         "captive_portal.c"

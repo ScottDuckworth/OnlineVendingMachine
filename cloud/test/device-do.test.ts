@@ -521,6 +521,7 @@ describe("Status page 3S LiPo percentage and relative last-seen helpers", () => 
         isFresh: true,
         hasBattery: true,
         inUse: false,
+        isEmpty: false,
         vbat: 11.85,
         lastSeen: now - 4 * 60_000,
         activeState: null,
@@ -531,5 +532,92 @@ describe("Status page 3S LiPo percentage and relative last-seen helpers", () => 
     expect(html).toContain("11.85 V (~70%)");
     expect(html).toContain("4 min ago");
     expect(html).toContain('aria-label="Battery 70%"');
+  });
+});
+
+describe("IR break-beam no_dispense refund and 2-consecutive empty lockout", () => {
+  it("refunds on no_dispense, locks out /pay after 2 consecutive no_dispense events, and clears via admin endpoint", async () => {
+    const { env, deviceDo, harness, stripeCalls, ntfyCalls, connectDevice } =
+      createTestSetup();
+    const ws = await connectDevice(11.85);
+
+    // 1st no_dispense: refunds and alerts, but machine stays available
+    await deviceDo.handleDispense({ eventId: "evt_nd1", paymentIntent: "pi_nd1" });
+    await deviceDo.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "ack", id: "evt_nd1" })
+    );
+    await deviceDo.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "result", id: "evt_nd1", status: "no_dispense", vbat: 11.8 })
+    );
+
+    expect(harness.sql.events.get("evt_nd1")?.state).toBe("refunded_no_dispense");
+    expect(stripeCalls).toHaveLength(1);
+    expect(stripeCalls[0].body).toContain("payment_intent=pi_nd1");
+    expect(ntfyCalls).toHaveLength(1);
+    expect(deviceDo.getHealthStatus("box1").isEmpty).toBe(false);
+
+    let payRes = await worker.fetch(
+      new Request("https://vending.example.com/pay/box1"),
+      env,
+      {} as ExecutionContext
+    );
+    expect(payRes.status).toBe(302);
+
+    // 2nd consecutive no_dispense: refunds, alerts OUT OF SERVICE, and blocks /pay with 503
+    await deviceDo.handleDispense({ eventId: "evt_nd2", paymentIntent: "pi_nd2" });
+    await deviceDo.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "ack", id: "evt_nd2" })
+    );
+    await deviceDo.webSocketMessage(
+      ws as unknown as WebSocket,
+      JSON.stringify({ type: "result", id: "evt_nd2", status: "no_dispense", vbat: 11.75 })
+    );
+
+    expect(harness.sql.events.get("evt_nd2")?.state).toBe("refunded_no_dispense");
+    expect(stripeCalls).toHaveLength(2);
+    expect(ntfyCalls).toHaveLength(2);
+    expect(ntfyCalls[1].body).toContain("OUT OF SERVICE");
+    expect(deviceDo.getHealthStatus("box1").isEmpty).toBe(true);
+
+    payRes = await worker.fetch(
+      new Request("https://vending.example.com/pay/box1"),
+      env,
+      {} as ExecutionContext
+    );
+    expect(payRes.status).toBe(503);
+    expect(await payRes.text()).toContain("Temporarily Out of Service");
+
+    // Unauthorized clear fails with 401
+    const badClear = await worker.fetch(
+      new Request("https://vending.example.com/admin/clear-empty/box1", {
+        method: "POST",
+        headers: { Authorization: "Bearer wrong" },
+      }),
+      env,
+      {} as ExecutionContext
+    );
+    expect(badClear.status).toBe(401);
+
+    // Authorized clear resets empty lockout and re-opens /pay
+    const goodClear = await worker.fetch(
+      new Request("https://vending.example.com/admin/clear-empty/box1", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.DEVICE_AUTH_TOKEN}` },
+      }),
+      env,
+      {} as ExecutionContext
+    );
+    expect(goodClear.status).toBe(200);
+    expect(deviceDo.getHealthStatus("box1").isEmpty).toBe(false);
+
+    payRes = await worker.fetch(
+      new Request("https://vending.example.com/pay/box1"),
+      env,
+      {} as ExecutionContext
+    );
+    expect(payRes.status).toBe(302);
   });
 });

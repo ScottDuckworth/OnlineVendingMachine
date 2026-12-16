@@ -17,6 +17,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "hall_sensor.h"
+#include "ir_sensor.h"
 #include "nvs_flash.h"
 #include "sdkconfig.h"
 #include "solenoid.h"
@@ -246,6 +247,7 @@ void app_main(void)
     init_xiao_c6_rf_switch();
     ESP_ERROR_CHECK(solenoid_init());
     ESP_ERROR_CHECK(hall_sensor_init());
+    ESP_ERROR_CHECK(ir_sensor_init());
     ESP_ERROR_CHECK(battery_adc_init());
 
     /* 2. Initialize NVS */

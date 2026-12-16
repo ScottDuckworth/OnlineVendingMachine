@@ -8,7 +8,7 @@ Below is a complete, self-contained specification you can save as `SPEC.md` (or 
 ## 1. Objective & Architecture Overview
 Build a complete, production-ready monorepo containing all software for a battery-powered, QR-code-activated gumball-style vending machine.
 
-- **Hardware:** Seeed Studio XIAO ESP32-C6 powered by a 3S LiPo battery (9.9V–12.6V) via a 3.3V PFM buck regulator, driving a 12V solenoid (via a D4184 MOSFET module) and a switched Hall effect handle-rotation sensor. Leverages **Wi-Fi 6 (802.11ax) Individual Target Wake Time (iTWT)** for extended battery life.
+- **Hardware:** Seeed Studio XIAO ESP32-C6 powered by a 3S LiPo battery (9.9V–12.6V) via a 3.3V PFM buck regulator, driving a 12V solenoid (via a D4184 MOSFET module), a switched Hall effect handle-rotation sensor, and a 2N2222-switched NPN IR break-beam dispense verification sensor. Leverages **Wi-Fi 6 (802.11ax) Individual Target Wake Time (iTWT)** for extended battery life.
 - **Cloud Backend:** Single-service **Cloudflare Workers + SQLite-backed Durable Objects** (Free Tier) using the WebSocket Hibernation API.
 - **Payments:** **Stripe Payment Links** + signed **Stripe Webhooks** + **Stripe Refunds API** for automatic refunds on failure or timeout.
 - **Notifications:** **ntfy.sh** push notifications for completed purchases, low battery, offline alerts, and automatic refunds.
@@ -47,6 +47,7 @@ Create a single Git repository with the following layout:
     │   ├── ws_client.c/.h     # esp_websocket_client, auto-reconnect, ping, JSON protocol
     │   ├── solenoid.c/.h      # LEDC PWM hit-and-hold driver + 60s hardware safety timer
     │   ├── hall_sensor.c/.h   # Switched VCC + leave-then-return rotation state machine
+    │   ├── ir_sensor.c/.h     # 2N2222-switched NPN IR break-beam drop verification (GPIO ISR)
     │   └── battery_adc.c/.h   # Calibrated ADC reading for 3S divider (rest-only)
     └── README.md              # Build, menuconfig, and flash instructions
 
@@ -76,9 +77,9 @@ Create a single Git repository with the following layout:
 ```
 
 
-3. **Dispense Result** (sent when handle completes rotation or 60s local timer expires):
+3. **Dispense Result** (sent when handle completes rotation + IR drop verified, handle rotates with no IR drop, or 60s local timer expires):
 ```json
-{ "type": "result", "id": "<stripe_event_id>", "status": "dispensed" | "timeout", "vbat": 11.38 }
+{ "type": "result", "id": "<stripe_event_id>", "status": "dispensed" | "timeout" | "no_dispense", "vbat": 11.38 }
 
 ```
 
@@ -115,7 +116,7 @@ Create a single Git repository with the following layout:
 
 * **`GET /ws/:deviceId`**: Validate `DEVICE_AUTH_TOKEN`, then forward WebSocket upgrade to the `DeviceDurableObject` for `deviceId`.
 * **`GET /pay/:deviceId`**: Query `DeviceDurableObject` health gate.
-* Pass criteria: `isOnline` (`getWebSockets().length > 0`), `isFresh` (`Date.now() - lastSeen < 15 * 60 * 1000`), `hasBattery` (`vbat >= 10.8`), and `!inUse` (no active `pending_ack` or `waiting_for_turn` session).
+* Pass criteria: `isOnline` (`getWebSockets().length > 0`), `isFresh` (`Date.now() - lastSeen < 15 * 60 * 1000`), `hasBattery` (`vbat >= 10.8`), `!inUse` (no active `pending_ack` or `waiting_for_turn` session), and `!isEmpty` (not locked out after 2 consecutive `no_dispense` events).
 * If pass: Return `302 Found` to `STRIPE_PAYMENT_LINK` with `Cache-Control: no-store`.
 * If `inUse`: Return `503` HTML ("Machine in use, please wait a moment") with `Cache-Control: no-store`.
 * Otherwise: Return `503` HTML ("Temporarily Out of Service") with `Cache-Control: no-store`.
@@ -149,7 +150,8 @@ Create a single Git repository with the following layout:
 
 
 3. **On `result` received:**
-* If `dispensed`: Update `state = 'dispensed'`, send a `default`-priority purchase confirmation notification to `ntfy.sh` (including `deviceId`, formatted payment amount if available, and post-dispense `vbat`), and reschedule alarm for offline heartbeat watch.
+* If `dispensed`: Update `state = 'dispensed'`, clear any `empty_lockout` counter/latch, send a `default`-priority purchase confirmation notification to `ntfy.sh` (including `deviceId`, formatted payment amount if available, and post-dispense `vbat`), and reschedule alarm for offline heartbeat watch.
+* If `no_dispense`: Update `state = 'refunded_no_dispense'`, increment `empty_lockout` counter (locking the machine **Out of Service** after 2 consecutive `no_dispense` events until cleared via `POST /admin/clear-empty/:deviceId` or a successful dispense), issue Stripe refund for `payment_intent`, notify `ntfy.sh`, and reschedule alarm for offline heartbeat watch.
 * If `timeout`: Update `state = 'refunded_timeout'`, issue Stripe refund for `payment_intent`, notify `ntfy.sh`, reschedule alarm for offline heartbeat watch.
 
 
@@ -177,6 +179,8 @@ Create a single Git repository with the following layout:
 Avoid boot-strapping pins (`GPIO4`, `GPIO5`, `GPIO8`, `GPIO9`, `GPIO15`) for external peripherals. (The on-board `BOOT` button on `GPIO9` is only read as an input at startup to enter Wi-Fi setup mode.)
 
 * **`GPIO0` (`D0`/`A0`, `ADC1_CH0`)**: Battery ADC input (470 kΩ to `VBAT+`, 100 kΩ + 100 nF to `GND`; divider ratio = `5.7`).
+* **`GPIO1` (`D1`/`A1`)**: IR break-beam sensor power-gate (drives **2N2222** base via ~1 kΩ resistor; active HIGH during dispense, LOW during sleep for 0 µA draw).
+* **`GPIO2` (`D2`/`A2`)**: IR break-beam NPN collector output (`GPIO_PULLUP_ENABLE`, active LOW when beam is broken; configurable via `Kconfig`).
 * **`GPIO21` (`D3`)**: Solenoid MOSFET PWM/TRIG output (active HIGH, initialized LOW on boot).
 * **`GPIO22` (`D4`)**: Hall effect sensor `VCC` power-gate (driven HIGH only during active unlock; LOW during sleep for 0 µA draw).
 * **`GPIO23` (`D5`)**: Hall effect sensor `OUT` (`GPIO_PULLUP_ENABLE`, active LOW when magnet detected).
@@ -217,6 +221,12 @@ Avoid boot-strapping pins (`GPIO4`, `GPIO5`, `GPIO8`, `GPIO9`, `GPIO15`) for ext
 
 
 * Immediately power off `GPIO22` (`LOW`) once rotation is detected or timeout expires.
+
+### IR Break-Beam Dispense Verification (`ir_sensor.c`)
+
+* Power on `GPIO1` (`HIGH`, driving the 2N2222) at `unlock` start; wait 20 ms for sensor stabilization, then arm an ISR-safe `GPIO_INTR_ANYEDGE` handler on `GPIO2` (`GPIO_PULLUP_ENABLE`) with a 2 ms minimum break filter so fast-falling items (~8–20 ms) are never missed.
+* Latch beam break at any point during the handle turn. Once the Hall sensor confirms rotation, lock the solenoid immediately; if the IR beam has not broken yet, keep `GPIO1` powered for a configurable post-turn drop window (default `2500 ms` via `Kconfig`).
+* Immediately power off `GPIO1` (`LOW`) on drop confirmation, drop window expiry (`no_dispense`), or 60 s safety timeout.
 
 ### Battery Voltage Sensing (`battery_adc.c`)
 
@@ -260,6 +270,7 @@ Include a clear, non-technical setup guide covering:
 * Concurrent payment while a dispense is active is immediately marked `refunded_busy` and refunded via Stripe without disturbing the active session.
 * Stage 1 (10s no-ACK) and Stage 2 (70s no-result) alarms trigger Stripe refund + `ntfy.sh` alert.
 * Successful dispense (`result` with `status: "dispensed"`) sends a `default`-priority purchase notification to `ntfy.sh` with no Stripe refund.
+* `no_dispense` result issues a Stripe refund + `ntfy.sh` alert; 2 consecutive `no_dispense` events mark the machine Out of Service (`503` on `/pay/:deviceId`) until cleared via `POST /admin/clear-empty/:deviceId` or a successful dispense.
 * Battery hysteresis requires 2 consecutive low readings (`< 11.1V` / `< 10.5V`) and resets at `>= 11.7V`.
 
 

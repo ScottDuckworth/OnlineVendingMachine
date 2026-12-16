@@ -80,7 +80,13 @@ export default {
       );
       const status = (await healthRes.json()) as DeviceHealthStatus;
 
-      if (status.isOnline && status.isFresh && status.hasBattery && !status.inUse) {
+      if (
+        status.isOnline &&
+        status.isFresh &&
+        status.hasBattery &&
+        !status.inUse &&
+        !status.isEmpty
+      ) {
         if (!env.STRIPE_PAYMENT_LINK) {
           return htmlResponse(renderOutOfServicePage(deviceId), 503);
         }
@@ -240,6 +246,32 @@ export default {
           },
         }
       );
+    }
+
+    // 6. Operator admin endpoint to clear empty/jammed lockout: POST /admin/clear-empty/:deviceId
+    if (
+      request.method === "POST" &&
+      segments.length === 3 &&
+      segments[0] === "admin" &&
+      segments[1] === "clear-empty"
+    ) {
+      const authHeader = request.headers.get("Authorization") ?? "";
+      const expected = env.DEVICE_AUTH_TOKEN ? `Bearer ${env.DEVICE_AUTH_TOKEN}` : "";
+      if (!expected || !constantTimeEqual(authHeader, expected)) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+
+      const deviceId = decodeURIComponent(segments[2]);
+      const stub = getDeviceStub(env, deviceId);
+      await stub.fetch("https://device-do/admin/clear-empty", { method: "POST" });
+
+      return new Response(JSON.stringify({ ok: true, deviceId, isEmpty: false }), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          ...NO_STORE_HEADERS,
+        },
+      });
     }
 
     return new Response("Not Found", { status: 404 });

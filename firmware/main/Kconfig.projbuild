@@ -100,4 +100,30 @@ menu "QR Vending Controller Configuration"
             external U.FL antenna connector. Leave disabled for the built-in
             ceramic antenna (GPIO14 LOW).
 
+    config VENDING_IR_SENSOR_ENABLE
+        bool "Enable IR Break-Beam Dispense Verification"
+        default y
+        help
+            Verify physical item drop with an NPN IR break-beam sensor powered
+            via a 2N2222 on GPIO1 (D1) and read on GPIO2 (D2). If the handle is
+            turned without breaking the beam, reports "no_dispense" for automatic refund.
+
+    config VENDING_IR_BROKEN_LOW
+        bool "IR Sensor Output is Active LOW When Beam is Broken"
+        depends on VENDING_IR_SENSOR_ENABLE
+        default y
+        help
+            Enable for standard NPN IR break-beam receivers (e.g., Adafruit 2167/2168)
+            that pull the output LOW when an item breaks the beam. Disable if your
+            sensor pulls HIGH when the beam is broken.
+
+    config VENDING_IR_POST_TURN_MS
+        int "IR Post-Turn Drop Wait Window (ms)"
+        depends on VENDING_IR_SENSOR_ENABLE
+        default 2500
+        range 500 10000
+        help
+            How long (in ms) to keep the IR sensor powered after the Hall sensor
+            confirms handle rotation if no item has crossed the beam yet.
+
 endmenu
