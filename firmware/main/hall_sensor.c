@@ -7,11 +7,10 @@
 #include "esp_timer.h"
 #include "sdkconfig.h"
 
-#define HALL_VCC_GPIO           GPIO_NUM_22 /* D4 on XIAO ESP32-C6 */
-#define HALL_OUT_GPIO           GPIO_NUM_23 /* D5 on XIAO ESP32-C6 */
+#define HALL_OUT_GPIO           GPIO_NUM_21 /* D3 on XIAO ESP32-C6 */
 
 #define HALL_POLL_PERIOD_MS     10U
-#define HALL_STABILIZE_MS       10U
+#define HALL_STABILIZE_MS       20U
 #define HALL_LEAVE_DEBOUNCE_MS  100U
 #define HALL_DETECT_DEBOUNCE_MS 30U
 
@@ -80,7 +79,7 @@ static void hall_poll_cb(void *arg)
             if (s_elapsed_ms >= HALL_DETECT_DEBOUNCE_MS) {
                 hall_rotation_cb_t cb = s_cb;
                 void *ctx = s_cb_ctx;
-                ESP_LOGI(TAG, "Handle rotation confirmed — powering off Hall sensor");
+                ESP_LOGI(TAG, "Handle rotation confirmed");
                 hall_sensor_stop();
                 if (cb != NULL) {
                     cb(ctx);
@@ -100,19 +99,6 @@ static void hall_poll_cb(void *arg)
 
 esp_err_t hall_sensor_init(void)
 {
-    gpio_config_t vcc_cfg = {
-        .pin_bit_mask = (1ULL << HALL_VCC_GPIO),
-        .mode = GPIO_MODE_OUTPUT,
-        .pull_up_en = GPIO_PULLUP_DISABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE,
-    };
-    esp_err_t err = gpio_config(&vcc_cfg);
-    if (err != ESP_OK) {
-        return err;
-    }
-    gpio_set_level(HALL_VCC_GPIO, 0);
-
     gpio_config_t out_cfg = {
         .pin_bit_mask = (1ULL << HALL_OUT_GPIO),
         .mode = GPIO_MODE_INPUT,
@@ -120,7 +106,7 @@ esp_err_t hall_sensor_init(void)
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
     };
-    err = gpio_config(&out_cfg);
+    esp_err_t err = gpio_config(&out_cfg);
     if (err != ESP_OK) {
         return err;
     }
@@ -138,8 +124,8 @@ esp_err_t hall_sensor_init(void)
     }
 
     s_state = HALL_STATE_IDLE;
-    ESP_LOGI(TAG, "Hall sensor initialized (VCC=GPIO%d LOW, OUT=GPIO%d pull-up)",
-             HALL_VCC_GPIO, HALL_OUT_GPIO);
+    ESP_LOGI(TAG, "Hall sensor initialized (OUT=GPIO%d pull-up; GND switched via Q1/GPIO1)",
+             HALL_OUT_GPIO);
     return ESP_OK;
 }
 
@@ -155,9 +141,6 @@ esp_err_t hall_sensor_start(hall_rotation_cb_t on_rotation, void *user_ctx)
     s_elapsed_ms = 0;
     s_state = HALL_STATE_STABILIZE;
 
-    /* Power on Hall sensor VCC */
-    gpio_set_level(HALL_VCC_GPIO, 1);
-
     esp_err_t err = esp_timer_start_periodic(s_poll_timer, (uint64_t)HALL_POLL_PERIOD_MS * 1000ULL);
     if (err != ESP_OK) {
         hall_sensor_stop();
@@ -172,7 +155,6 @@ void hall_sensor_stop(void)
     if (s_poll_timer != NULL) {
         esp_timer_stop(s_poll_timer);
     }
-    gpio_set_level(HALL_VCC_GPIO, 0);
     s_state = HALL_STATE_IDLE;
     s_elapsed_ms = 0;
     s_cb = NULL;

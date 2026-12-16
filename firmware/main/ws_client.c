@@ -225,12 +225,13 @@ static void finish_dispense(dispense_result_t res)
     s_active_event_id[0] = '\0';
     xSemaphoreGive(s_lock);
 
-    /* Ensure drop wait timer, IR sensor, Hall sensor, and solenoid are all turned off */
+    /* Ensure drop wait timer, IR sensor, Hall sensor, shared Q1 power-gate, and solenoid are all off */
     if (s_drop_wait_timer != NULL) {
         esp_timer_stop(s_drop_wait_timer);
     }
     ir_sensor_stop();
     hall_sensor_stop();
+    sensor_power_set(false);
     solenoid_lock();
 
     /* Wait 3 seconds for battery voltage to recover before sampling ADC */
@@ -337,11 +338,15 @@ static void handle_unlock_command(const char *event_id, uint32_t timeout_ms)
     /* Suspend iTWT for the dispense window so ACK and result send without TWT delay */
     vending_itwt_suspend(timeout_ms + 5000U);
 
+    /* Power on shared Q1 (2N2222) low-side switch for Hall + IR sensors */
+    sensor_power_set(true);
+
     esp_err_t err = ESP_OK;
 #if CONFIG_VENDING_IR_SENSOR_ENABLE
     err = ir_sensor_start(on_ir_drop, NULL);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "ir_sensor_start failed: %s", esp_err_to_name(err));
+        sensor_power_set(false);
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_dispense_active = false;
         s_active_event_id[0] = '\0';
@@ -354,6 +359,7 @@ static void handle_unlock_command(const char *event_id, uint32_t timeout_ms)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "hall_sensor_start failed: %s", esp_err_to_name(err));
         ir_sensor_stop();
+        sensor_power_set(false);
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_dispense_active = false;
         s_active_event_id[0] = '\0';
@@ -366,6 +372,7 @@ static void handle_unlock_command(const char *event_id, uint32_t timeout_ms)
         ESP_LOGE(TAG, "solenoid_unlock failed: %s", esp_err_to_name(err));
         ir_sensor_stop();
         hall_sensor_stop();
+        sensor_power_set(false);
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_dispense_active = false;
         s_active_event_id[0] = '\0';

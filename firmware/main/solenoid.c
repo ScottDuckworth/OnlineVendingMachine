@@ -5,7 +5,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 
-#define SOLENOID_GPIO               GPIO_NUM_21 /* D3 on XIAO ESP32-C6 */
+#define SOLENOID_GPIO               GPIO_NUM_22 /* D4 on XIAO ESP32-C6 */
 #define SOLENOID_LEDC_MODE          LEDC_LOW_SPEED_MODE
 #define SOLENOID_LEDC_TIMER         LEDC_TIMER_0
 #define SOLENOID_LEDC_CHANNEL       LEDC_CHANNEL_0

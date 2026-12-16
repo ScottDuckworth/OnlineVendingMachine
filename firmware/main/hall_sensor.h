@@ -9,21 +9,21 @@ extern "C" {
 typedef void (*hall_rotation_cb_t)(void *user_ctx);
 
 /**
- * Initialize Hall effect sensor GPIOs (XIAO ESP32-C6):
- * - GPIO22 (D4): Switched VCC power gate (LOW during sleep for 0 uA draw)
- * - GPIO23 (D5): Hall OUT input with internal pull-up (active LOW when magnet present)
+ * Initialize Hall effect sensor GPIO (XIAO ESP32-C6):
+ * - GPIO21 (D3): Hall OUT input with internal pull-up (active LOW when magnet present)
+ *
+ * Sensor GND is low-side switched via Q1 (2N2222 on GPIO1 / D1) shared with the IR sensor.
  */
 esp_err_t hall_sensor_init(void);
 
 /**
- * Power on the Hall sensor, wait 10 ms to stabilize, and start the rotation
- * detection state machine. Immediately powers off GPIO6 once rotation is
- * detected and invokes on_rotation.
+ * Wait 20 ms for sensor stabilization after Q1 powers on, then run the rotation
+ * detection state machine. Stops polling once rotation is detected and invokes on_rotation.
  */
 esp_err_t hall_sensor_start(hall_rotation_cb_t on_rotation, void *user_ctx);
 
 /**
- * Stop detection and immediately power off GPIO6 (LOW).
+ * Stop Hall rotation polling.
  */
 void hall_sensor_stop(void);
 

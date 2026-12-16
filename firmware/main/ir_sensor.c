@@ -169,9 +169,14 @@ esp_err_t ir_sensor_init(void)
     s_armed = false;
     s_beam_broken = false;
     s_break_start_us = 0;
-    ESP_LOGI(TAG, "IR sensor initialized (2N2222 PWR=GPIO%d LOW, OUT=GPIO%d pull-up)",
+    ESP_LOGI(TAG, "IR/Hall power-gate initialized (Q1=GPIO%d LOW, IR_OUT=GPIO%d pull-up)",
              IR_PWR_GPIO, IR_OUT_GPIO);
     return ESP_OK;
+}
+
+void sensor_power_set(bool enable)
+{
+    gpio_set_level(IR_PWR_GPIO, enable ? 1 : 0);
 }
 
 esp_err_t ir_sensor_start(ir_drop_cb_t on_drop, void *user_ctx)
@@ -190,8 +195,8 @@ esp_err_t ir_sensor_start(ir_drop_cb_t on_drop, void *user_ctx)
     s_drop_cb = on_drop;
     s_drop_ctx = user_ctx;
 
-    /* Power on IR LED & receiver via 2N2222 */
-    gpio_set_level(IR_PWR_GPIO, 1);
+    /* Power on shared Q1 (2N2222) low-side switch if not already on */
+    sensor_power_set(true);
 
     esp_err_t err = esp_timer_start_once(s_stabilize_timer, IR_STABILIZE_US);
     if (err != ESP_OK) {
@@ -221,6 +226,5 @@ void ir_sensor_stop(void)
     s_drop_cb = NULL;
     s_drop_ctx = NULL;
 
-    /* Power off 2N2222 immediately */
-    gpio_set_level(IR_PWR_GPIO, 0);
+    /* Note: caller turns off shared Q1 power-gate via sensor_power_set(false) once all sensors are done */
 }
