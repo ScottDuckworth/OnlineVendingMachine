@@ -36,10 +36,10 @@ export const ACK_TIMEOUT_MS = 10_000; // 10 seconds
 export const TURN_TIMEOUT_MS = 70_000; // 60s local + 10s network buffer
 export const UNLOCK_TIMEOUT_MS = 60_000;
 
-export const MIN_OPERATING_VBAT = 10.2;
-export const LOW_BATTERY_THRESHOLD = 10.5;
-export const CRITICAL_BATTERY_THRESHOLD = 10.0;
-export const BATTERY_RESET_THRESHOLD = 11.5;
+export const MIN_OPERATING_VBAT = 10.8;
+export const LOW_BATTERY_THRESHOLD = 11.1;
+export const CRITICAL_BATTERY_THRESHOLD = 10.5;
+export const BATTERY_RESET_THRESHOLD = 11.7;
 
 type DeviceInboundMessage =
   | { type: "telemetry"; vbat: number }

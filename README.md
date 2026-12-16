@@ -57,7 +57,7 @@ Click the button below to deploy the `cloud/` Worker to your free Cloudflare acc
 4. You will now receive instant phone alerts for:
    - Completed purchases (device ID, amount, and battery voltage)
    - Automatic refunds (timeout, offline, or lost connection)
-   - Low battery warnings (`< 10.5V` and critical `< 10.0V`)
+   - Low battery warnings (`< 11.1V` and critical `< 10.5V`)
    - Machine offline alerts (`> 25 minutes` without a heartbeat)
 
 ---
@@ -104,7 +104,7 @@ You do not need a computer or app to configure Wi-Fi or your Cloudflare settings
    https://qr-vending-controller.<your-subdomain>.workers.dev/pay/box1
    ```
 2. Print and affix the QR code to the front of your vending machine.
-   - **Why `/pay/box1` instead of Stripe directly?** Before redirecting to Stripe, the Worker checks in real time that the machine is online, recently checked in, has a healthy battery (`>= 10.2V`), and is not currently in use. If anything is wrong, the customer sees a friendly "Temporarily Out of Service" or "Machine in use" page and is never charged.
+   - **Why `/pay/box1` instead of Stripe directly?** Before redirecting to Stripe, the Worker checks in real time that the machine is online, recently checked in, has a healthy battery (`>= 10.8V`), and is not currently in use. If anything is wrong, the customer sees a friendly "Temporarily Out of Service" or "Machine in use" page and is never charged.
 3. Bookmark your live operator status page on your phone:
    ```text
    https://qr-vending-controller.<your-subdomain>.workers.dev/status/box1

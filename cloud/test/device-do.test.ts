@@ -7,6 +7,11 @@ import {
   TURN_TIMEOUT_MS,
   type Env,
 } from "../src/device-do.js";
+import {
+  estimate3SLipoPercent,
+  formatRelativeTime,
+  renderStatusPage,
+} from "../src/html.js";
 import worker from "../src/index.js";
 import { createMockDurableObjectState, MockWebSocket } from "./mocks/do-harness.js";
 
@@ -125,9 +130,9 @@ describe("Worker /pay/:deviceId gate and /ws/:deviceId auth", () => {
     expect(res.headers.get("Cache-Control")).toBe("no-store");
   });
 
-  it("returns 503 when battery voltage is below 10.2V", async () => {
+  it("returns 503 when battery voltage is below 10.8V", async () => {
     const { env, connectDevice } = createTestSetup();
-    await connectDevice(10.15);
+    await connectDevice(10.75);
 
     const res = await worker.fetch(
       new Request("https://vending.example.com/pay/box1"),
@@ -308,21 +313,21 @@ describe("DeviceDurableObject dispense state machine & idempotency", () => {
 });
 
 describe("Battery alert hysteresis", () => {
-  it("requires 2 consecutive readings below 10.5V, rate-limits to 24h, and resets at >= 11.5V", async () => {
+  it("requires 2 consecutive readings below 11.1V, rate-limits to 24h, and resets at >= 11.7V", async () => {
     const { deviceDo, ntfyCalls, connectDevice, advanceTime } = createTestSetup();
     const ws = await connectDevice(11.8);
 
     // 1st low reading: no alert yet
     await deviceDo.webSocketMessage(
       ws as unknown as WebSocket,
-      JSON.stringify({ type: "telemetry", vbat: 10.4 })
+      JSON.stringify({ type: "telemetry", vbat: 11.05 })
     );
     expect(ntfyCalls).toHaveLength(0);
 
     // 2nd consecutive low reading: alert sent!
     await deviceDo.webSocketMessage(
       ws as unknown as WebSocket,
-      JSON.stringify({ type: "telemetry", vbat: 10.35 })
+      JSON.stringify({ type: "telemetry", vbat: 11.0 })
     );
     expect(ntfyCalls).toHaveLength(1);
     expect(ntfyCalls[0].body).toContain("Low battery");
@@ -331,11 +336,11 @@ describe("Battery alert hysteresis", () => {
     advanceTime(10 * 60 * 1000);
     await deviceDo.webSocketMessage(
       ws as unknown as WebSocket,
-      JSON.stringify({ type: "telemetry", vbat: 10.3 })
+      JSON.stringify({ type: "telemetry", vbat: 10.95 })
     );
     expect(ntfyCalls).toHaveLength(1);
 
-    // Battery swapped / recharged to >= 11.5V: resets latch
+    // Battery swapped / recharged to >= 11.7V: resets latch
     await deviceDo.webSocketMessage(
       ws as unknown as WebSocket,
       JSON.stringify({ type: "telemetry", vbat: 12.2 })
@@ -344,30 +349,30 @@ describe("Battery alert hysteresis", () => {
     // Two new low readings after recharge should alert again immediately
     await deviceDo.webSocketMessage(
       ws as unknown as WebSocket,
-      JSON.stringify({ type: "telemetry", vbat: 10.4 })
+      JSON.stringify({ type: "telemetry", vbat: 11.05 })
     );
     expect(ntfyCalls).toHaveLength(1);
 
     await deviceDo.webSocketMessage(
       ws as unknown as WebSocket,
-      JSON.stringify({ type: "telemetry", vbat: 10.3 })
+      JSON.stringify({ type: "telemetry", vbat: 10.95 })
     );
     expect(ntfyCalls).toHaveLength(2);
   });
 
-  it("requires 2 consecutive readings below 10.0V for critical alert", async () => {
+  it("requires 2 consecutive readings below 10.5V for critical alert", async () => {
     const { deviceDo, ntfyCalls, connectDevice } = createTestSetup();
     const ws = await connectDevice(11.8);
 
     await deviceDo.webSocketMessage(
       ws as unknown as WebSocket,
-      JSON.stringify({ type: "telemetry", vbat: 9.95 })
+      JSON.stringify({ type: "telemetry", vbat: 10.45 })
     );
     expect(ntfyCalls).toHaveLength(0);
 
     await deviceDo.webSocketMessage(
       ws as unknown as WebSocket,
-      JSON.stringify({ type: "telemetry", vbat: 9.9 })
+      JSON.stringify({ type: "telemetry", vbat: 10.4 })
     );
     expect(ntfyCalls).toHaveLength(1);
     expect(ntfyCalls[0].body).toContain("CRITICAL battery");
@@ -437,5 +442,46 @@ describe("Gated POST /test/unlock/:deviceId endpoint", () => {
     expect(stripeCalls).toHaveLength(0);
     expect(ntfyCalls).toHaveLength(1);
     expect(ntfyCalls[0].body).toContain("[TEST]");
+  });
+});
+
+describe("Status page 3S LiPo percentage and relative last-seen helpers", () => {
+  it("estimates 3S LiPo state-of-charge accurately across the resting OCV curve", () => {
+    expect(estimate3SLipoPercent(12.6)).toBe(100);
+    expect(estimate3SLipoPercent(11.85)).toBe(70);
+    expect(estimate3SLipoPercent(11.46)).toBe(50);
+    expect(estimate3SLipoPercent(11.13)).toBe(20);
+    expect(estimate3SLipoPercent(9.9)).toBe(0);
+    expect(estimate3SLipoPercent(9.5)).toBe(0);
+  });
+
+  it("formats relative last-seen timestamps cleanly", () => {
+    const now = 1_700_000_000_000;
+    expect(formatRelativeTime(0, now)).toBe("Never");
+    expect(formatRelativeTime(now - 3_000, now)).toBe("Just now");
+    expect(formatRelativeTime(now - 45_000, now)).toBe("45s ago");
+    expect(formatRelativeTime(now - 7 * 60_000, now)).toBe("7 min ago");
+    expect(formatRelativeTime(now - (2 * 60 + 15) * 60_000, now)).toBe("2 hr 15 min ago");
+  });
+
+  it("renders battery percentage bar and relative last-seen in /status HTML", () => {
+    const now = 1_700_000_000_000;
+    const html = renderStatusPage(
+      {
+        deviceId: "box1",
+        isOnline: true,
+        isFresh: true,
+        hasBattery: true,
+        inUse: false,
+        vbat: 11.85,
+        lastSeen: now - 4 * 60_000,
+        activeState: null,
+      },
+      now
+    );
+
+    expect(html).toContain("11.85 V (~70%)");
+    expect(html).toContain("4 min ago");
+    expect(html).toContain('aria-label="Battery 70%"');
   });
 });

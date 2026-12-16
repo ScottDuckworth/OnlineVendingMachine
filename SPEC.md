@@ -115,7 +115,7 @@ Create a single Git repository with the following layout:
 
 * **`GET /ws/:deviceId`**: Validate `DEVICE_AUTH_TOKEN`, then forward WebSocket upgrade to the `DeviceDurableObject` for `deviceId`.
 * **`GET /pay/:deviceId`**: Query `DeviceDurableObject` health gate.
-* Pass criteria: `isOnline` (`getWebSockets().length > 0`), `isFresh` (`Date.now() - lastSeen < 15 * 60 * 1000`), `hasBattery` (`vbat >= 10.2`), and `!inUse` (no active `pending_ack` or `waiting_for_turn` session).
+* Pass criteria: `isOnline` (`getWebSockets().length > 0`), `isFresh` (`Date.now() - lastSeen < 15 * 60 * 1000`), `hasBattery` (`vbat >= 10.8`), and `!inUse` (no active `pending_ack` or `waiting_for_turn` session).
 * If pass: Return `302 Found` to `STRIPE_PAYMENT_LINK` with `Cache-Control: no-store`.
 * If `inUse`: Return `503` HTML ("Machine in use, please wait a moment") with `Cache-Control: no-store`.
 * Otherwise: Return `503` HTML ("Temporarily Out of Service") with `Cache-Control: no-store`.
@@ -160,10 +160,10 @@ Create a single Git repository with the following layout:
 
 
 
-* **Battery Alert Hysteresis:**
-* Low warning threshold: `< 10.5V`. Critical threshold: `< 10.0V`.
+* **Battery Alert Hysteresis (3S LiPo resting OCV):**
+* Low warning threshold: `< 11.1V` (~18% SoC). Critical threshold: `< 10.5V` (~2% SoC).
 * Require 2 consecutive readings below threshold before alerting.
-* Rate-limit alerts to once per 24 hours; reset alert latch when `vbat >= 11.5V`.
+* Rate-limit alerts to once per 24 hours; reset alert latch when `vbat >= 11.7V`.
 
 
 
@@ -258,7 +258,7 @@ Include a clear, non-technical setup guide covering:
 * Duplicate Stripe webhook `event.id` is ignored.
 * Stage 1 (10s no-ACK) and Stage 2 (70s no-result) alarms trigger Stripe refund + `ntfy.sh` alert.
 * Successful dispense (`result` with `status: "dispensed"`) sends a `default`-priority purchase notification to `ntfy.sh` with no Stripe refund.
-* Battery hysteresis requires 2 consecutive low readings and resets above 11.5V.
+* Battery hysteresis requires 2 consecutive low readings (`< 11.1V` / `< 10.5V`) and resets at `>= 11.7V`.
 
 
 2. **Firmware Build:** Ensure `firmware/` is valid ESP-IDF v5.x C code targeting `esp32c6` with zero compiler warnings when built with `idf.py set-target esp32c6 && idf.py build`.

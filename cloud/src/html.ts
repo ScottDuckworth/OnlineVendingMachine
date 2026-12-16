@@ -107,7 +107,21 @@ function pageShell(title: string, accentColor: string, bodyHtml: string): string
     }
     .row:last-child { border-bottom: none; }
     .label { color: var(--muted); }
-    .val { font-weight: 600; }
+    .val { font-weight: 600; text-align: right; }
+    .sub { display: block; font-size: 12px; font-weight: 400; color: var(--muted); margin-top: 2px; }
+    .batt-bar {
+      width: 100%;
+      height: 8px;
+      background: #e5e8f0;
+      border-radius: 999px;
+      overflow: hidden;
+      margin: 6px 0 12px;
+    }
+    .batt-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.2s ease;
+    }
   </style>
 </head>
 <body>
@@ -142,13 +156,95 @@ export function renderInUsePage(deviceId: string): string {
   );
 }
 
-export function renderStatusPage(status: DeviceHealthStatus): string {
+const LIPO_3S_CURVE: ReadonlyArray<readonly [number, number]> = [
+  [12.6, 100],
+  [12.45, 95],
+  [12.33, 90],
+  [12.24, 85],
+  [12.06, 80],
+  [11.94, 75],
+  [11.85, 70],
+  [11.73, 65],
+  [11.61, 60],
+  [11.52, 55],
+  [11.46, 50],
+  [11.4, 45],
+  [11.37, 40],
+  [11.31, 35],
+  [11.25, 30],
+  [11.19, 25],
+  [11.13, 20],
+  [11.07, 15],
+  [11.01, 10],
+  [10.83, 5],
+  [9.9, 0],
+];
+
+/**
+ * Estimate resting 3S LiPo state-of-charge percentage (0-100) from pack voltage.
+ */
+export function estimate3SLipoPercent(vbat: number): number {
+  if (vbat >= LIPO_3S_CURVE[0][0]) return 100;
+  const last = LIPO_3S_CURVE[LIPO_3S_CURVE.length - 1];
+  if (vbat <= last[0]) return 0;
+
+  for (let i = 0; i < LIPO_3S_CURVE.length - 1; i++) {
+    const [vHi, pHi] = LIPO_3S_CURVE[i];
+    const [vLo, pLo] = LIPO_3S_CURVE[i + 1];
+    if (vbat <= vHi && vbat >= vLo) {
+      const ratio = (vbat - vLo) / (vHi - vLo);
+      return Math.round(pLo + ratio * (pHi - pLo));
+    }
+  }
+  return 0;
+}
+
+/**
+ * Format a millisecond epoch timestamp as a human-friendly relative string.
+ */
+export function formatRelativeTime(timestampMs: number, nowMs: number = Date.now()): string {
+  if (timestampMs <= 0) return "Never";
+  const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
+  if (diffSec < 60) return diffSec <= 5 ? "Just now" : `${diffSec}s ago`;
+
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} min ago`;
+
+  const diffHr = Math.floor(diffMin / 60);
+  const remMin = diffMin % 60;
+  if (diffHr < 24) {
+    return remMin > 0 ? `${diffHr} hr ${remMin} min ago` : `${diffHr} hr ago`;
+  }
+
+  const diffDays = Math.floor(diffHr / 24);
+  const remHr = diffHr % 24;
+  return remHr > 0 ? `${diffDays}d ${remHr}h ago` : `${diffDays}d ago`;
+}
+
+export function renderStatusPage(
+  status: DeviceHealthStatus,
+  nowMs: number = Date.now()
+): string {
   const ready = status.isOnline && status.isFresh && status.hasBattery && !status.inUse;
   const accent = ready ? "#15803d" : status.inUse ? "#d97706" : "#c62828";
   const badgeText = ready ? "Ready" : status.inUse ? "In Use" : "Unavailable";
-  const vbatText = status.vbat !== null ? `${status.vbat.toFixed(2)} V` : "Unknown";
-  const lastSeenText =
-    status.lastSeen > 0 ? new Date(status.lastSeen).toISOString() : "Never";
+
+  const battPct = status.vbat !== null ? estimate3SLipoPercent(status.vbat) : null;
+  const battColor =
+    battPct === null ? "#94a3b8" : battPct >= 30 ? "#15803d" : battPct >= 15 ? "#d97706" : "#c62828";
+  const vbatText =
+    status.vbat !== null && battPct !== null
+      ? `${status.vbat.toFixed(2)} V (~${battPct}%)`
+      : "Unknown";
+
+  const relLastSeen = formatRelativeTime(status.lastSeen, nowMs);
+  const isoLastSeen =
+    status.lastSeen > 0 ? new Date(status.lastSeen).toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC") : "";
+
+  const battBarHtml =
+    battPct !== null
+      ? `<div class="batt-bar" aria-label="Battery ${battPct}%"><div class="batt-fill" style="width:${battPct}%;background:${battColor};"></div></div>`
+      : "";
 
   return pageShell(
     `Status — ${status.deviceId}`,
@@ -156,12 +252,13 @@ export function renderStatusPage(status: DeviceHealthStatus): string {
     `<div class="badge">${badgeText}</div>
      <h1>Machine ${escapeHtml(status.deviceId)}</h1>
      <p>Live controller telemetry and payment gate status.</p>
+     ${battBarHtml}
      <div class="metrics">
        <div class="row"><span class="label">WebSocket</span><span class="val">${status.isOnline ? "Online" : "Offline"}</span></div>
        <div class="row"><span class="label">Heartbeat Fresh</span><span class="val">${status.isFresh ? "Yes" : "Stale"}</span></div>
-       <div class="row"><span class="label">Battery</span><span class="val">${escapeHtml(vbatText)} (${status.hasBattery ? "OK" : "Low"})</span></div>
+       <div class="row"><span class="label">Battery (3S LiPo)</span><span class="val">${escapeHtml(vbatText)}<span class="sub">${status.hasBattery ? "OK" : "Low — swap soon"}</span></span></div>
        <div class="row"><span class="label">Session</span><span class="val">${escapeHtml(status.activeState ?? "Idle")}</span></div>
-       <div class="row"><span class="label">Last Seen (UTC)</span><span class="val">${escapeHtml(lastSeenText)}</span></div>
+       <div class="row"><span class="label">Last Seen</span><span class="val">${escapeHtml(relLastSeen)}${isoLastSeen ? `<span class="sub">${escapeHtml(isoLastSeen)}</span>` : ""}</span></div>
      </div>`
   );
 }
