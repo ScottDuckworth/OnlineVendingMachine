@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import type { DeviceHealthStatus } from "./html.js";
+import { estimate3SLipoPercent, type DeviceHealthStatus } from "./html.js";
 import { sendNotification } from "./notify.js";
 import { createStripeRefund } from "./stripe.js";
 
@@ -244,9 +244,10 @@ export class DeviceDurableObject extends DurableObject<Env> {
         nextCount >= 2 &&
         (crit.active === 0 || now - crit.last_sent_at >= ALERT_RATE_LIMIT_MS);
       if (canSend) {
+        const pct = estimate3SLipoPercent(vbat);
         await sendNotification(
           this.env.NTFY_TOPIC,
-          `CRITICAL battery level: ${vbat.toFixed(2)}V — replace or recharge 3S LiPo immediately.`,
+          `CRITICAL battery level: ${vbat.toFixed(2)}V (~${pct}%) — replace or recharge 3S LiPo immediately.`,
           {
             title: "Vending Battery Critical",
             priority: "urgent",
@@ -272,9 +273,10 @@ export class DeviceDurableObject extends DurableObject<Env> {
         nextCount >= 2 &&
         (low.active === 0 || now - low.last_sent_at >= ALERT_RATE_LIMIT_MS);
       if (canSend) {
+        const pct = estimate3SLipoPercent(vbat);
         await sendNotification(
           this.env.NTFY_TOPIC,
-          `Low battery warning: ${vbat.toFixed(2)}V — schedule a battery swap soon.`,
+          `Low battery warning: ${vbat.toFixed(2)}V (~${pct}%) — schedule a battery swap soon.`,
           {
             title: "Vending Battery Low",
             priority: "high",
@@ -311,7 +313,10 @@ export class DeviceDurableObject extends DurableObject<Env> {
     vbat: number | null
   ): Promise<void> {
     const label = deviceId || this.env.DEFAULT_DEVICE_ID || "box1";
-    const vbatPart = vbat !== null ? ` — battery ${vbat.toFixed(2)}V` : "";
+    const vbatPart =
+      vbat !== null
+        ? ` — battery ${vbat.toFixed(2)}V (~${estimate3SLipoPercent(vbat)}%)`
+        : "";
 
     if (paymentIntent === TEST_PAYMENT_INTENT) {
       await sendNotification(

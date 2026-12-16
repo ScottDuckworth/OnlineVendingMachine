@@ -279,7 +279,7 @@ describe("DeviceDurableObject dispense state machine & idempotency", () => {
     expect(ntfyCalls[0].title).toBe("Vending Purchase Complete");
     expect(ntfyCalls[0].body).toContain("box1");
     expect(ntfyCalls[0].body).toContain("$1.00 USD");
-    expect(ntfyCalls[0].body).toContain("11.85V");
+    expect(ntfyCalls[0].body).toContain("11.85V (~70%)");
   });
 
   it("Stage 1 alarm (10s no-ACK) closes stale socket, refunds, and notifies ntfy.sh", async () => {
@@ -377,6 +377,7 @@ describe("Battery alert hysteresis", () => {
     );
     expect(ntfyCalls).toHaveLength(1);
     expect(ntfyCalls[0].body).toContain("Low battery");
+    expect(ntfyCalls[0].body).toMatch(/11\.00V \(~\d+%\)/);
 
     // 3rd low reading 10 minutes later: rate-limited (no duplicate alert)
     advanceTime(10 * 60 * 1000);
@@ -422,6 +423,7 @@ describe("Battery alert hysteresis", () => {
     );
     expect(ntfyCalls).toHaveLength(1);
     expect(ntfyCalls[0].body).toContain("CRITICAL battery");
+    expect(ntfyCalls[0].body).toMatch(/10\.40V \(~\d+%\)/);
   });
 });
 
