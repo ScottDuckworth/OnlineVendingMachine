@@ -1,6 +1,5 @@
 #include "captive_portal.h"
 
-#include <ctype.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -12,7 +11,6 @@
 #include "esp_event.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
-#include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_sleep.h"
 #include "esp_system.h"
@@ -20,10 +18,11 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "http_utils.h"
 #include "lwip/sockets.h"
 
 #define PORTAL_TIMEOUT_US    (5ULL * 60ULL * 1000ULL * 1000ULL) /* 5 minutes */
-#define PORTAL_REBOOT_US     (1500ULL * 1000ULL)                /* 1.5 seconds */
+#define PORTAL_REBOOT_US     (5000ULL * 1000ULL)                /* 5 seconds */
 #define DNS_PORT             53
 #define MAX_POST_BODY_LEN    1024
 #define XIAO_USER_LED_GPIO   GPIO_NUM_15 /* Built-in yellow user LED (active LOW) */
@@ -33,6 +32,14 @@ static const char *TAG = "captive_portal";
 
 static esp_timer_handle_t s_timeout_timer = NULL;
 static esp_timer_handle_t s_reboot_timer = NULL;
+
+static void reset_timeout_timer(void)
+{
+    if (s_timeout_timer != NULL) {
+        esp_timer_stop(s_timeout_timer);
+        esp_timer_start_once(s_timeout_timer, PORTAL_TIMEOUT_US);
+    }
+}
 
 static void timeout_cb(void *arg)
 {
@@ -46,131 +53,22 @@ static void timeout_cb(void *arg)
 static void reboot_cb(void *arg)
 {
     (void)arg;
-    ESP_LOGI(TAG, "Restarting into normal mode with saved configuration...");
+    ESP_LOGI(TAG, "Restarting with saved Wi-Fi credentials...");
     gpio_set_level(XIAO_USER_LED_GPIO, 1); /* LED OFF (active LOW) */
     esp_restart();
 }
 
-static int hex_val(char c)
+static esp_err_t send_portal_form(httpd_req_t *req, const char *prefill_ssid, const char *error_msg)
 {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
-static void url_decode(const char *src, size_t src_len, char *dst, size_t dst_size)
-{
-    size_t di = 0;
-    for (size_t si = 0; si < src_len && di + 1 < dst_size; si++) {
-        if (src[si] == '+') {
-            dst[di++] = ' ';
-        } else if (src[si] == '%' && si + 2 < src_len) {
-            int hi = hex_val(src[si + 1]);
-            int lo = hex_val(src[si + 2]);
-            if (hi >= 0 && lo >= 0) {
-                dst[di++] = (char)((hi << 4) | lo);
-                si += 2;
-            } else {
-                dst[di++] = src[si];
-            }
-        } else {
-            dst[di++] = src[si];
-        }
-    }
-    dst[di] = '\0';
-}
-
-static void html_escape(const char *src, char *dst, size_t dst_size)
-{
-    size_t di = 0;
-    for (size_t si = 0; src[si] != '\0' && di + 1 < dst_size; si++) {
-        const char *rep = NULL;
-        switch (src[si]) {
-        case '&':  rep = "&amp;";  break;
-        case '<':  rep = "&lt;";   break;
-        case '>':  rep = "&gt;";   break;
-        case '"':  rep = "&quot;"; break;
-        case '\'': rep = "&#39;";  break;
-        default: break;
-        }
-        if (rep != NULL) {
-            size_t rlen = strlen(rep);
-            if (di + rlen >= dst_size) break;
-            memcpy(dst + di, rep, rlen);
-            di += rlen;
-        } else {
-            dst[di++] = src[si];
-        }
-    }
-    dst[di] = '\0';
-}
-
-static void normalize_wss_url(char *url, size_t max_len)
-{
-    /* Trim leading/trailing whitespace */
-    char *start = url;
-    while (*start != '\0' && isspace((unsigned char)*start)) {
-        start++;
-    }
-    if (start != url) {
-        memmove(url, start, strlen(start) + 1);
-    }
-    size_t len = strlen(url);
-    while (len > 0 && (isspace((unsigned char)url[len - 1]) || url[len - 1] == '/')) {
-        url[--len] = '\0';
-    }
-
-    /* Convert https:// -> wss:// or http:// -> wss:// for operator convenience */
-    if (strncmp(url, "https://", 8) == 0) {
-        char tmp[DEVICE_CFG_WSS_URL_MAX];
-        snprintf(tmp, sizeof(tmp), "wss://%s", url + 8);
-        snprintf(url, max_len, "%s", tmp);
-    } else if (strncmp(url, "http://", 7) == 0) {
-        char tmp[DEVICE_CFG_WSS_URL_MAX];
-        snprintf(tmp, sizeof(tmp), "wss://%s", url + 7);
-        snprintf(url, max_len, "%s", tmp);
-    }
-}
-
-static void extract_form_field(const char *body, const char *key, char *out, size_t out_size)
-{
-    out[0] = '\0';
-    size_t key_len = strlen(key);
-    const char *p = body;
-
-    while (*p != '\0') {
-        const char *amp = strchr(p, '&');
-        size_t pair_len = amp ? (size_t)(amp - p) : strlen(p);
-
-        if (pair_len > key_len && strncmp(p, key, key_len) == 0 && p[key_len] == '=') {
-            const char *val = p + key_len + 1;
-            size_t val_len = pair_len - (key_len + 1);
-            url_decode(val, val_len, out, out_size);
-            return;
-        }
-
-        if (!amp) break;
-        p = amp + 1;
-    }
-}
-
-static esp_err_t handle_get_root(httpd_req_t *req)
-{
-    const device_config_t *cur = device_config_get();
-
     char esc_ssid[DEVICE_CFG_SSID_MAX * 2];
-    char esc_url[DEVICE_CFG_WSS_URL_MAX * 2];
-    char esc_id[DEVICE_CFG_DEVICE_ID_MAX * 2];
+    char esc_err[256];
+    http_html_escape(prefill_ssid != NULL ? prefill_ssid : "", esc_ssid, sizeof(esc_ssid));
+    http_html_escape(error_msg != NULL ? error_msg : "", esc_err, sizeof(esc_err));
 
-    const char *prefill_ssid = (strcmp(cur->wifi_ssid, "MyWiFi") == 0) ? "" : cur->wifi_ssid;
-    const char *prefill_url =
-        (strstr(cur->wss_url, ".example.workers.dev") != NULL) ? "" : cur->wss_url;
-    const char *prefill_id = (cur->device_id[0] != '\0') ? cur->device_id : "box1";
-
-    html_escape(prefill_ssid, esc_ssid, sizeof(esc_ssid));
-    html_escape(prefill_url, esc_url, sizeof(esc_url));
-    html_escape(prefill_id, esc_id, sizeof(esc_id));
+    char err_banner[320] = "";
+    if (esc_err[0] != '\0') {
+        snprintf(err_banner, sizeof(err_banner), "<div class='err'>%s</div>", esc_err);
+    }
 
     char *html = malloc(3072);
     if (html == NULL) {
@@ -182,37 +80,32 @@ static esp_err_t handle_get_root(httpd_req_t *req)
         html, 3072,
         "<!doctype html><html><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        "<title>Vending Controller Setup</title>"
+        "<title>Vending Controller Wi-Fi Setup</title>"
         "<style>"
         "body{font-family:-apple-system,system-ui,sans-serif;background:#f4f6fb;margin:0;padding:18px;color:#14171f;}"
         ".card{max-width:440px;margin:0 auto;background:#fff;border-radius:16px;padding:22px;"
         "box-shadow:0 8px 24px rgba(0,0,0,.07);}"
-        "h1{font-size:20px;margin:0 0 6px;}p{font-size:14px;color:#5a6475;margin:0 0 18px;}"
+        "h1{font-size:20px;margin:0 0 6px;}p{font-size:14px;color:#5a6475;margin:0 0 16px;}"
+        ".err{background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;border-radius:10px;"
+        "padding:10px 12px;font-size:13px;margin-bottom:14px;}"
         "label{display:block;font-size:13px;font-weight:600;margin:12px 0 5px;}"
         "input{width:100%%;box-sizing:border-box;padding:11px 12px;border:1px solid #d5dbe6;"
         "border-radius:10px;font-size:15px;}"
         "button{width:100%%;margin-top:18px;padding:13px;border:none;border-radius:12px;"
         "background:#15803d;color:#fff;font-size:16px;font-weight:600;cursor:pointer;}"
-        ".hint{font-size:12px;color:#6b7280;margin-top:4px;}"
         "</style></head><body><div class='card'>"
-        "<h1>Vending Machine Setup</h1>"
-        "<p>Enter your 2.4 GHz Wi-Fi and Cloudflare Worker details. Settings are saved to flash.</p>"
+        "<h1>Step 1: Connect to Wi-Fi</h1>"
+        "<p>Enter your 2.4 GHz Wi-Fi details. After saving, open <strong>http://vending.local</strong> "
+        "from your computer on that Wi-Fi network to enter your Cloudflare settings.</p>"
+        "%s"
         "<form method='POST' action='/save'>"
         "<label>Wi-Fi Network Name (2.4 GHz)</label>"
         "<input name='ssid' required maxlength='32' value='%s' placeholder='MyWiFi'>"
         "<label>Wi-Fi Password</label>"
-        "<input name='pass' type='password' maxlength='64' placeholder='Wi-Fi password'>"
-        "<label>Cloudflare Worker URL</label>"
-        "<input name='url' required maxlength='190' value='%s' "
-        "placeholder='https://qr-vending-controller.your-name.workers.dev'>"
-        "<div class='hint'>https:// or wss:// both work</div>"
-        "<label>Device ID</label>"
-        "<input name='device_id' required maxlength='47' value='%s' placeholder='box1'>"
-        "<label>Device Auth Token</label>"
-        "<input name='token' type='password' required maxlength='127' placeholder='Matches DEVICE_AUTH_TOKEN in Cloudflare'>"
-        "<button type='submit'>Save &amp; Reboot</button>"
+        "<input name='pass' type='password' maxlength='64' placeholder='Wi-Fi password (blank if open)'>"
+        "<button type='submit'>Save &amp; Connect</button>"
         "</form></div></body></html>",
-        esc_ssid, esc_url, esc_id);
+        err_banner, esc_ssid);
 
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -221,63 +114,74 @@ static esp_err_t handle_get_root(httpd_req_t *req)
     return err;
 }
 
+static esp_err_t handle_get_root(httpd_req_t *req)
+{
+    reset_timeout_timer();
+    const device_config_t *cur = device_config_get();
+    const char *prefill_ssid = (strcmp(cur->wifi_ssid, "MyWiFi") == 0) ? "" : cur->wifi_ssid;
+    return send_portal_form(req, prefill_ssid, NULL);
+}
+
 static esp_err_t handle_post_save(httpd_req_t *req)
 {
-    int total = req->content_len;
-    if (total <= 0 || total >= MAX_POST_BODY_LEN) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid form submission");
+    reset_timeout_timer();
+
+    char *body = http_read_post_body(req, MAX_POST_BODY_LEN);
+    if (body == NULL) {
         return ESP_FAIL;
     }
 
-    char *body = malloc((size_t)total + 1);
-    if (body == NULL) {
+    char ssid[DEVICE_CFG_SSID_MAX];
+    char pass[DEVICE_CFG_PASS_MAX];
+    http_extract_form_field(body, "ssid", ssid, sizeof(ssid));
+    http_extract_form_field(body, "pass", pass, sizeof(pass));
+    free(body);
+
+    if (ssid[0] == '\0') {
+        return send_portal_form(req, ssid, "Please enter a 2.4 GHz Wi-Fi network name.");
+    }
+
+    esp_err_t err = device_config_save_wifi(ssid, pass);
+    memset(pass, 0, sizeof(pass));
+    if (err != ESP_OK) {
+        return send_portal_form(req, ssid, "Failed to save Wi-Fi credentials to flash. Please try again.");
+    }
+
+    char esc_ssid[DEVICE_CFG_SSID_MAX * 2];
+    http_html_escape(ssid, esc_ssid, sizeof(esc_ssid));
+
+    char *resp = malloc(1536);
+    if (resp == NULL) {
         httpd_resp_send_500(req);
         return ESP_ERR_NO_MEM;
     }
 
-    int received = 0;
-    while (received < total) {
-        int r = httpd_req_recv(req, body + received, (size_t)(total - received));
-        if (r <= 0) {
-            free(body);
-            httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Failed to read body");
-            return ESP_FAIL;
-        }
-        received += r;
-    }
-    body[received] = '\0';
-
-    device_config_t next_cfg = { 0 };
-    extract_form_field(body, "ssid", next_cfg.wifi_ssid, sizeof(next_cfg.wifi_ssid));
-    extract_form_field(body, "pass", next_cfg.wifi_pass, sizeof(next_cfg.wifi_pass));
-    extract_form_field(body, "url", next_cfg.wss_url, sizeof(next_cfg.wss_url));
-    extract_form_field(body, "device_id", next_cfg.device_id, sizeof(next_cfg.device_id));
-    extract_form_field(body, "token", next_cfg.auth_token, sizeof(next_cfg.auth_token));
-    free(body);
-
-    normalize_wss_url(next_cfg.wss_url, sizeof(next_cfg.wss_url));
-
-    esp_err_t err = device_config_save(&next_cfg);
-    if (err != ESP_OK) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Please fill in all required fields");
-        return ESP_FAIL;
-    }
-
-    const char *resp =
+    int len = snprintf(
+        resp, 1536,
         "<!doctype html><html><head><meta charset='utf-8'>"
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-        "<title>Saved</title>"
+        "<title>Wi-Fi Saved</title>"
         "<style>body{font-family:-apple-system,system-ui,sans-serif;background:#f4f6fb;"
         "display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px;}"
-        ".card{max-width:400px;background:#fff;border-radius:16px;padding:26px;text-align:center;"
+        ".card{max-width:420px;background:#fff;border-radius:16px;padding:26px;text-align:center;"
         "box-shadow:0 8px 24px rgba(0,0,0,.07);}h1{color:#15803d;margin:0 0 10px;font-size:22px;}"
-        "p{color:#5a6475;font-size:15px;margin:0;}</style></head><body><div class='card'>"
-        "<h1>Settings Saved!</h1>"
-        "<p>The vending controller is rebooting and connecting to your Wi-Fi now. "
-        "You can close this page.</p></div></body></html>";
+        "p{color:#5a6475;font-size:15px;margin:0 0 12px;line-height:1.45;}"
+        ".url{display:inline-block;background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;"
+        "font-family:ui-monospace,monospace;font-size:15px;padding:8px 12px;border-radius:10px;"
+        "margin:4px 0 14px;}</style></head><body><div class='card'>"
+        "<h1>Wi-Fi Saved!</h1>"
+        "<p>The controller is rebooting in a few seconds and connecting to <strong>%s</strong>.</p>"
+        "<p>Once the yellow LED starts double-blinking, open this address from your computer "
+        "on the same Wi-Fi network to finish setup:</p>"
+        "<div class='url'>http://vending.local</div>"
+        "<p style='font-size:13px'>You can close this page now.</p>"
+        "</div></body></html>",
+        esc_ssid);
 
     httpd_resp_set_type(req, "text/html; charset=utf-8");
-    httpd_resp_send(req, resp, HTTPD_RESP_USE_STRLEN);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_send(req, resp, len > 0 ? len : HTTPD_RESP_USE_STRLEN);
+    free(resp);
 
     if (s_timeout_timer != NULL) {
         esp_timer_stop(s_timeout_timer);
@@ -364,12 +268,12 @@ void captive_portal_run(void)
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
 
-    uint8_t mac[6] = { 0 };
-    esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
+    char suffix_upper[5];
+    device_config_get_id_suffix(suffix_upper, true);
 
     wifi_config_t ap_cfg = { 0 };
     snprintf((char *)ap_cfg.ap.ssid, sizeof(ap_cfg.ap.ssid),
-             "VendingSetup-%02X%02X", mac[4], mac[5]);
+             "VendingSetup-%s", suffix_upper);
     ap_cfg.ap.ssid_len = (uint8_t)strlen((const char *)ap_cfg.ap.ssid);
     ap_cfg.ap.channel = 1;
     ap_cfg.ap.max_connection = 4;

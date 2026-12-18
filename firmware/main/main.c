@@ -1,15 +1,18 @@
 #include <stdbool.h>
+#include <stdint.h>
 #include <string.h>
 
 #include "battery_adc.h"
 #include "captive_portal.h"
 #include "device_config.h"
 #include "driver/gpio.h"
+#include "esp_attr.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
 #include "esp_pm.h"
+#include "esp_system.h"
 #include "esp_wifi.h"
 #if CONFIG_SOC_WIFI_HE_SUPPORT
 #include "esp_wifi_he.h"
@@ -18,20 +21,35 @@
 #include "freertos/event_groups.h"
 #include "hall_sensor.h"
 #include "ir_sensor.h"
+#include "local_setup.h"
 #include "nvs_flash.h"
 #include "sdkconfig.h"
 #include "solenoid.h"
 #include "ws_client.h"
 
-#define WIFI_CONNECTED_BIT   BIT0
-#define SETUP_BUTTON_GPIO    GPIO_NUM_9  /* On-board BOOT button on XIAO ESP32-C6 (active LOW) */
-#define SETUP_HOLD_MS        2000
-#define RF_SWITCH_EN_GPIO    GPIO_NUM_3  /* XIAO ESP32-C6 RF switch power enable (LOW = enabled) */
-#define RF_ANT_SELECT_GPIO   GPIO_NUM_14 /* XIAO ESP32-C6 antenna select (LOW = internal, HIGH = U.FL) */
+#define WIFI_CONNECTED_BIT           BIT0
+#define SETUP_BUTTON_GPIO            GPIO_NUM_9  /* On-board BOOT button on XIAO ESP32-C6 (active LOW) */
+#define XIAO_USER_LED_GPIO           GPIO_NUM_15 /* Built-in yellow user LED (active LOW) */
+#define SETUP_LOCAL_HOLD_MS          2000        /* 2s hold -> Stage 2 Local Setup Mode */
+#define SETUP_PORTAL_HOLD_MS         6000        /* 6s hold -> Stage 1 Captive Portal */
+#define SETUP_WIFI_CONNECT_TIMEOUT_MS 30000      /* 30s fallback to Captive Portal in setup mode */
+#define RF_SWITCH_EN_GPIO            GPIO_NUM_3  /* XIAO ESP32-C6 RF switch power enable (LOW = enabled) */
+#define RF_ANT_SELECT_GPIO           GPIO_NUM_14 /* XIAO ESP32-C6 antenna select (LOW = internal, HIGH = U.FL) */
+#define RTC_FORCE_PORTAL_MAGIC       0x56454E44U /* "VEND" */
 
 static const char *TAG = "vending_main";
 
 static EventGroupHandle_t s_wifi_event_group = NULL;
+static bool s_enable_itwt_on_ip = false;
+
+/* Survives esp_restart() so a failed Wi-Fi connect in setup mode cleanly enters Captive Portal */
+static RTC_NOINIT_ATTR uint32_t s_rtc_force_portal_magic;
+
+typedef enum {
+    BOOT_ACTION_NONE = 0,
+    BOOT_ACTION_LOCAL_SETUP,    /* Held 2s–6s */
+    BOOT_ACTION_CAPTIVE_PORTAL, /* Held >= 6s */
+} boot_action_t;
 
 #if CONFIG_SOC_WIFI_HE_SUPPORT && CONFIG_VENDING_ITWT_ENABLE
 static bool s_itwt_active = false;
@@ -100,7 +118,7 @@ static void init_xiao_c6_rf_switch(void)
 #endif
 }
 
-static bool boot_button_held_for_setup(void)
+static boot_action_t check_boot_button_action(void)
 {
     gpio_config_t btn_cfg = {
         .pin_bit_mask = (1ULL << SETUP_BUTTON_GPIO),
@@ -112,17 +130,43 @@ static bool boot_button_held_for_setup(void)
     gpio_config(&btn_cfg);
 
     if (gpio_get_level(SETUP_BUTTON_GPIO) != 0) {
-        return false;
+        return BOOT_ACTION_NONE;
     }
 
-    ESP_LOGI(TAG, "BOOT button detected — hold 2s to enter Wi-Fi setup portal...");
-    for (int elapsed = 0; elapsed < SETUP_HOLD_MS; elapsed += 50) {
+    gpio_config_t led_cfg = {
+        .pin_bit_mask = (1ULL << XIAO_USER_LED_GPIO),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&led_cfg);
+    gpio_set_level(XIAO_USER_LED_GPIO, 1); /* OFF (active LOW) */
+
+    ESP_LOGI(TAG, "BOOT button held — 2s for Local Setup, 6s for Wi-Fi Captive Portal...");
+    bool reached_local = false;
+    for (int elapsed = 0; elapsed < SETUP_PORTAL_HOLD_MS; elapsed += 50) {
         vTaskDelay(pdMS_TO_TICKS(50));
         if (gpio_get_level(SETUP_BUTTON_GPIO) != 0) {
-            return false;
+            gpio_set_level(XIAO_USER_LED_GPIO, 1);
+            return reached_local ? BOOT_ACTION_LOCAL_SETUP : BOOT_ACTION_NONE;
+        }
+        if (!reached_local && elapsed + 50 >= SETUP_LOCAL_HOLD_MS) {
+            reached_local = true;
+            gpio_set_level(XIAO_USER_LED_GPIO, 0); /* Solid ON: release now for Local Setup */
+            ESP_LOGI(TAG, "2s reached (release for Local Setup, or keep holding to 6s for Captive Portal)");
         }
     }
-    return true;
+
+    /* Fast blink 3 times to confirm Captive Portal trigger */
+    for (int i = 0; i < 3; i++) {
+        gpio_set_level(XIAO_USER_LED_GPIO, 1);
+        vTaskDelay(pdMS_TO_TICKS(80));
+        gpio_set_level(XIAO_USER_LED_GPIO, 0);
+        vTaskDelay(pdMS_TO_TICKS(80));
+    }
+    gpio_set_level(XIAO_USER_LED_GPIO, 1);
+    return BOOT_ACTION_CAPTIVE_PORTAL;
 }
 
 static void wifi_event_handler(void *arg, esp_event_base_t event_base,
@@ -166,7 +210,9 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
         ESP_LOGI(TAG, "Got IP: " IPSTR, IP2STR(&event->ip_info.ip));
         xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
 #if CONFIG_SOC_WIFI_HE_SUPPORT && CONFIG_VENDING_ITWT_ENABLE
-        start_itwt_negotiation();
+        if (s_enable_itwt_on_ip) {
+            start_itwt_negotiation();
+        }
 #endif
     }
 }
@@ -192,8 +238,9 @@ static void init_power_management(void)
 #endif
 }
 
-static void init_wifi_sta(const device_config_t *dev_cfg)
+static void init_wifi_sta(const device_config_t *dev_cfg, bool enable_itwt)
 {
+    s_enable_itwt_on_ip = enable_itwt;
     s_wifi_event_group = xEventGroupCreate();
 
     ESP_ERROR_CHECK(esp_netif_init());
@@ -220,8 +267,13 @@ static void init_wifi_sta(const device_config_t *dev_cfg)
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
 
-    /* Enable minimum modem power save for automatic light sleep between DTIM beacons */
-    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_MIN_MODEM));
+    if (enable_itwt) {
+        /* Enable minimum modem power save for automatic light sleep between DTIM beacons */
+        ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_MIN_MODEM));
+    } else {
+        /* Keep radio responsive while operator interacts with Stage 2 local setup page */
+        ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
+    }
 }
 
 static void init_sntp(void)
@@ -258,28 +310,62 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(ret);
 
-    /* 3. Load runtime config from NVS, or launch Wi-Fi Captive Portal if unconfigured / BOOT held */
-    bool has_config = device_config_load();
-    if (!has_config || boot_button_held_for_setup()) {
-        ESP_LOGI(TAG, "Entering Wi-Fi Captive Portal setup mode");
+    /* 3. Check one-shot RTC fallback flag (from a failed Wi-Fi connect in setup mode) */
+    bool force_portal = (esp_reset_reason() == ESP_RST_SW &&
+                         s_rtc_force_portal_magic == RTC_FORCE_PORTAL_MAGIC);
+    s_rtc_force_portal_magic = 0;
+
+    /* 4. Load runtime config state and check BOOT button gesture */
+    device_config_state_t cfg_state = device_config_load();
+    boot_action_t boot_action = force_portal ? BOOT_ACTION_CAPTIVE_PORTAL
+                                             : check_boot_button_action();
+
+    /* Stage 1: Wi-Fi Captive Portal */
+    if (force_portal ||
+        cfg_state == DEVICE_CFG_STATE_UNCONFIGURED ||
+        boot_action == BOOT_ACTION_CAPTIVE_PORTAL) {
+        ESP_LOGI(TAG, "Entering Stage 1: Wi-Fi Captive Portal setup mode");
         captive_portal_run();
         return;
     }
 
     const device_config_t *dev_cfg = device_config_get();
 
-    /* 4. Enable DFS + Automatic Light Sleep */
-    init_power_management();
+    /* Stage 2: Password-Protected Local Setup Page on LAN */
+    if (cfg_state == DEVICE_CFG_STATE_WIFI_ONLY || boot_action == BOOT_ACTION_LOCAL_SETUP) {
+        ESP_LOGI(TAG, "Entering Stage 2: Connecting to Wi-Fi (SSID=%s) for local setup...",
+                 dev_cfg->wifi_ssid);
+        init_wifi_sta(dev_cfg, false);
 
-    /* 5. Connect to Wi-Fi */
-    init_wifi_sta(dev_cfg);
+        EventBits_t bits = xEventGroupWaitBits(
+            s_wifi_event_group,
+            WIFI_CONNECTED_BIT,
+            pdFALSE,
+            pdTRUE,
+            pdMS_TO_TICKS(SETUP_WIFI_CONNECT_TIMEOUT_MS));
+
+        if ((bits & WIFI_CONNECTED_BIT) == 0) {
+            ESP_LOGW(TAG, "Wi-Fi connection timed out after %d s — falling back to Captive Portal",
+                     SETUP_WIFI_CONNECT_TIMEOUT_MS / 1000);
+            s_rtc_force_portal_magic = RTC_FORCE_PORTAL_MAGIC;
+            esp_restart();
+            return;
+        }
+
+        local_setup_run();
+        return;
+    }
+
+    /* Normal Low-Power Mode (Stage 2 HTTP server & mDNS are completely off) */
+    init_power_management();
+    init_wifi_sta(dev_cfg, true);
     ESP_LOGI(TAG, "Waiting for Wi-Fi connection (SSID=%s)...", dev_cfg->wifi_ssid);
     xEventGroupWaitBits(s_wifi_event_group, WIFI_CONNECTED_BIT, pdFALSE, pdTRUE, portMAX_DELAY);
 
-    /* 6. Sync wall-clock time via SNTP for TLS cert validation */
+    /* Sync wall-clock time via SNTP for TLS cert validation */
     init_sntp();
 
-    /* 7. Start secure WebSocket client (event-driven; app_main returns to idle cleanly) */
+    /* Start secure WebSocket client (event-driven; app_main returns to idle cleanly) */
     ESP_ERROR_CHECK(ws_client_start());
     ESP_LOGI(TAG, "QR Vending Controller ready (device=%s)", dev_cfg->device_id);
 }

@@ -7,7 +7,9 @@ idf_component_register(
         "ir_sensor.c"
         "ws_client.c"
         "device_config.c"
+        "http_utils.c"
         "captive_portal.c"
+        "local_setup.c"
     INCLUDE_DIRS
         "."
     REQUIRES
@@ -23,6 +25,7 @@ idf_component_register(
         json
         lwip
         mbedtls
+        mdns
         nvs_flash
         esp_websocket_client
 )

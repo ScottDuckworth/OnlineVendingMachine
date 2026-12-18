@@ -39,11 +39,13 @@ Create a single Git repository with the following layout:
     ├── sdkconfig.defaults     # Tickless idle, DFS, PM, Wi-Fi 6 iTWT & light sleep defaults
     ├── main/
     │   ├── CMakeLists.txt
-    │   ├── idf_component.yml  # Managed component: espressif/esp_websocket_client
+    │   ├── idf_component.yml  # Managed components: esp_websocket_client, mdns
     │   ├── Kconfig.projbuild  # Menuconfig defaults (Wi-Fi, WSS URL, Device ID, Token, iTWT, Hall, ADC, Antenna)
-    │   ├── main.c             # App entry, Wi-Fi 6 + iTWT + SNTP + PM init, captive portal trigger
-    │   ├── device_config.c/.h # NVS runtime configuration storage (with Kconfig fallback)
-    │   ├── captive_portal.c/.h# Temporary SoftAP + DNS captive portal for phone setup
+    │   ├── main.c             # App entry, Wi-Fi 6 + iTWT + SNTP + PM init, 2-stage setup routing
+    │   ├── device_config.c/.h # 3-state NVS runtime configuration storage (with Kconfig fallback)
+    │   ├── http_utils.c/.h    # Shared URL decode, HTML escape, form parser, WSS URL normalizer
+    │   ├── captive_portal.c/.h# Stage 1 SoftAP + DNS captive portal (Wi-Fi only)
+    │   ├── local_setup.c/.h   # Stage 2 LAN setup server + mDNS (vending.local)
     │   ├── ws_client.c/.h     # esp_websocket_client, auto-reconnect, ping, JSON protocol
     │   ├── solenoid.c/.h      # LEDC PWM hit-and-hold driver + 60s hardware safety timer
     │   ├── hall_sensor.c/.h   # Switched VCC + leave-then-return rotation state machine
@@ -233,11 +235,12 @@ Avoid boot-strapping pins (`GPIO4`, `GPIO5`, `GPIO8`, `GPIO9`, `GPIO15`) for ext
 * Average 16 samples and multiply by `5.7` (470k/100k divider, configurable in `Kconfig`).
 * **Rest-only rule:** Never sample while the solenoid is energized. Wait at least 3 seconds after solenoid de-energization before taking the post-dispense voltage reading.
 
-### Runtime Configuration & Wi-Fi Captive Portal (`device_config.c`, `captive_portal.c`)
+### Runtime Configuration & Two-Stage Setup (`device_config.c`, `captive_portal.c`, `local_setup.c`)
 
 * Store `wifi_ssid`, `wifi_pass`, `wss_url`, `device_id`, and `auth_token` in NVS flash (`vending_cfg`), with customized `Kconfig` values as optional fallback.
-* If unconfigured or if the on-board `BOOT` button (`GPIO9`) is held for 2 seconds on boot, start a temporary open SoftAP (`VendingSetup-XXXX`) with a DNS captive portal and mobile setup page at `http://192.168.4.1`.
-* On save: persist to NVS and reboot into normal low-power STA + iTWT mode (0 µA portal overhead). On 5-minute inactivity timeout: shut down SoftAP and enter deep sleep to protect the battery.
+* **Stage 1 (Captive Portal):** If unconfigured or if the on-board `BOOT` button (`GPIO9`) is held for 6 seconds on boot, start a temporary open SoftAP (`VendingSetup-XXXX`, 1 Hz LED blink) with a DNS captive portal at `http://192.168.4.1` collecting only Wi-Fi credentials (5-minute idle timeout → deep sleep).
+* **Stage 2 (Local Setup Server):** Once Wi-Fi is saved (or if `BOOT` is held for 2 seconds on boot), connect to Wi-Fi STA (falling back to Stage 1 if connection fails after 30 s), advertise `http://vending.local` via mDNS, and serve a temporary local setup page (double-blink LED, 15-minute idle timeout → deep sleep) to configure `wss_url`, `device_id`, and `auth_token`.
+* On cloud save: persist to NVS and reboot into normal low-power STA + iTWT mode with HTTP server and mDNS completely off (0 µA overhead).
 
 ### WebSocket Client (`ws_client.c`)
 

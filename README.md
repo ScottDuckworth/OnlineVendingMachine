@@ -27,29 +27,41 @@ Deploy the `cloud/` Worker directly to a free [Cloudflare account](https://dash.
    npm run deploy
    ```
    *(On a brand-new Cloudflare account, Wrangler will prompt you to choose a free `*.workers.dev` subdomain on the first deploy.)*
-4. Copy the live Worker URL printed at the end — it will look like:
+4. Note the live Worker URL printed at the end — it will look like:
    `https://qr-vending-controller.<your-subdomain>.workers.dev`
+5. Open the [Cloudflare Dashboard](https://dash.cloudflare.com/) → **Workers & Pages** → select **`qr-vending-controller`** → **Settings** → **Variables and Secrets**. **Keep this tab open**—you will add each encrypted **Secret** here as you create it in Steps 2–4.
 
 > **Windows PowerShell note:** If PowerShell reports that `running scripts is disabled on this system`, use `npm.cmd` and `npx.cmd` instead (for example, `npm.cmd install`, `npx.cmd wrangler login`, and `npm.cmd run deploy`).
 
 ---
 
-### Step 2: Create a Stripe Payment Link
+### Step 2: Set Up Stripe (Add Secrets as You Go)
 
-1. Sign in to the [Stripe Dashboard](https://dashboard.stripe.com/).
-   - *(If Stripe asks "How do you want to accept payments?", select **Shareable payment links**, leave **Invoices** unchecked, and click **Save**.)*
-   - *(Use a **Sandbox** while testing, or your **Live** account when ready to accept real payments.)*
-2. In the left sidebar, go to **Product catalog** → **+ Add product**, set your item name and price, and save.
-3. Create a Payment Link for your product (any of these work):
+Sign in to the [Stripe Dashboard](https://dashboard.stripe.com/).
+- *(If Stripe asks "How do you want to accept payments?", select **Shareable payment links**, leave **Invoices** unchecked, and click **Save**.)*
+- *(Use a **Sandbox** while testing, or your **Live** account when ready to accept real payments.)*
+
+#### 2A. Create a Payment Link → `STRIPE_PAYMENT_LINK`
+1. In the left sidebar, go to **Product catalog** → **+ Add product**, set your item name and price, and save.
+2. Create a Payment Link for your product (any of these work):
    - Open your product, find the price row under **Pricing**, and click **`...`** on the far right of that price row → **Create payment link**; **or**
    - Click the purple **`+`** button in the top-right corner → **Payment link** and select your product; **or**
    - Type `Payment links` in the top search bar and click **+ New**.
-4. *(Optional, for multiple machines)* Under **Metadata**, add `deviceId` = `box1` (if omitted, the backend uses `DEFAULT_DEVICE_ID`, which defaults to `box1`).
-5. Copy the Payment Link URL (it starts with `https://buy.stripe.com/...`).
+3. *(Optional, for multiple machines)* Under **Metadata**, add `deviceId` = `box1` (if omitted, the backend uses `DEFAULT_DEVICE_ID`, which defaults to `box1`).
+4. Copy the Payment Link URL (`https://buy.stripe.com/...`).
+5. In your open **Cloudflare Variables and Secrets** tab, click **+ Add**, choose type **Secret**, set Name = **`STRIPE_PAYMENT_LINK`**, and paste that URL.
 
----
+#### 2B. Copy Your API Secret Key → `STRIPE_SECRET_KEY`
+This key allows the Worker to issue automatic refunds if a dispense fails or times out. *(It is different from the Webhook Signing Secret in 2C below, and you do **not** need the Publishable key `pk_...`.)*
 
-### Step 3: Configure the Stripe Webhook
+1. In the Stripe Dashboard, click **Developers** (bottom-left) → **API keys** (or search `API keys` in the top search bar).
+2. Under **Standard keys**, find **Secret key**:
+   - **Sandbox / Test mode:** click **Reveal test key** and copy the `sk_test_...` value.
+   - **Live mode:** click **Reveal live key** to copy `sk_live_...`. *(Stripe only lets you reveal a live secret key once—if it was already revealed previously, click **Create secret key**, or **Create restricted key** with **Refunds: Write** permission.)*
+3. In your open **Cloudflare Variables and Secrets** tab, add a **Secret** named **`STRIPE_SECRET_KEY`** with that `sk_live_...` / `sk_test_...` value.
+
+#### 2C. Configure the Webhook → `STRIPE_WEBHOOK_SECRET`
+This signing secret lets the Worker verify that incoming payment notifications genuinely came from Stripe.
 
 1. In the Stripe Dashboard, click **Developers** (bottom-left) or search for **Webhooks** in the top search bar to open **Workbench → Webhooks**, then click **+ Add destination**.
 2. Configure the event destination:
@@ -67,18 +79,19 @@ Deploy the `cloud/` Worker directly to a free [Cloudflare account](https://dash.
    - **Description:** *(optional)* e.g., `Unlocks vending machine on checkout.session.completed`
    - Leave **Activate destination** checked and click **Create destination**.
 5. On the destination details page (right side under **Signing secret**), click the **eye icon** to reveal and copy the `whsec_...` value.
-6. Copy your **Secret key** (`sk_live_...` for production or `sk_test_...` for Sandbox/testing) from the **API keys** card on the **Home** page (or **Developers → API keys**). *(You do not need the Publishable key `pk_...`.)*
+6. In your open **Cloudflare Variables and Secrets** tab, add a **Secret** named **`STRIPE_WEBHOOK_SECRET`** with that `whsec_...` value.
 
 ---
 
-### Step 4: Set Up Push Notifications with ntfy
+### Step 3: Set Up Push Notifications with ntfy → `NTFY_TOPIC`
 
 1. Install the free **ntfy** app on your phone:
    - [iOS App Store](https://apps.apple.com/us/app/ntfy/id1625396347)
    - [Google Play Store](https://play.google.com/store/apps/details?id=io.heckel.ntfy)
-2. Open the **ntfy** app, tap **+**, and tap **Generate name** to create a random private topic name (or type your own long, hard-to-guess name like `vending-box1-9f3a8c2e7b41` — treat it like a password).
-3. Tap **Subscribe**, and copy/note the exact topic name for Step 5 below.
-4. You will now receive instant phone alerts for:
+2. Open the **ntfy** app, tap **+**, and type a long, hard-to-guess private topic name (e.g., `vending-box1-9f3a8c2e7b41` — treat it like a password, since anyone who knows the topic name can read or send alerts to it).
+3. Tap **Subscribe**.
+4. In your open **Cloudflare Variables and Secrets** tab, add a **Secret** named **`NTFY_TOPIC`** with that exact topic name.
+5. You will now receive instant phone alerts for:
    - Completed purchases (device ID, amount, and battery voltage)
    - Automatic refunds (timeout, offline, or lost connection)
    - Empty or jammed machine alerts (no item detected by IR sensor; automatically marks the machine Out of Service after 2 consecutive misses)
@@ -87,42 +100,54 @@ Deploy the `cloud/` Worker directly to a free [Cloudflare account](https://dash.
 
 ---
 
-### Step 5: Paste Your Secrets into Cloudflare
+### Step 4: Add `DEVICE_AUTH_TOKEN`, Verify & Deploy Cloudflare
 
-1. Open the [Cloudflare Dashboard](https://dash.cloudflare.com/) → **Workers & Pages** → select **`qr-vending-controller`**.
-2. Go to **Settings** → **Variables and Secrets** and add the following **Secrets** (encrypted):
+1. Invent a long random password for **`DEVICE_AUTH_TOKEN`** and copy it to your clipboard (you will paste it into the vending controller in Step 5 right after deploying).
+2. In your open **Cloudflare Variables and Secrets** tab, add a **Secret** named **`DEVICE_AUTH_TOKEN`** with that password.
+3. Confirm you now have all **5 encrypted Secrets** defined:
 
-| Secret Name | Value |
+| Secret Name | Expected Format |
 | :--- | :--- |
-| `DEVICE_AUTH_TOKEN` | A long random password you invent (must match the token configured on the ESP32-C6) |
-| `STRIPE_SECRET_KEY` | Your Stripe Secret Key (`sk_live_...` or `sk_test_...`) |
-| `STRIPE_WEBHOOK_SECRET` | Your Stripe Webhook Signing Secret (`whsec_...`) |
-| `STRIPE_PAYMENT_LINK` | Your Stripe Payment Link (`https://buy.stripe.com/...`) |
-| `NTFY_TOPIC` | Your private ntfy topic name (e.g., `vending-box1-9f3a8c2e7b41`) |
+| `DEVICE_AUTH_TOKEN` | Your invented device password (copied to clipboard for Step 5) |
+| `STRIPE_PAYMENT_LINK` | `https://buy.stripe.com/...` (from Step 2A) |
+| `STRIPE_SECRET_KEY` | `sk_live_...` or `sk_test_...` (from Step 2B — **API keys**) |
+| `STRIPE_WEBHOOK_SECRET` | `whsec_...` (from Step 2C — **Webhooks**) |
+| `NTFY_TOPIC` | Your private ntfy topic name (from Step 3) |
 
-3. *(Optional)* Verify `DEFAULT_DEVICE_ID` is set to `box1` under Plaintext Variables.
-4. Click **Deploy** / **Save** to apply the secrets.
+4. *(Optional)* Verify `DEFAULT_DEVICE_ID` is set to `box1` under Plaintext Variables.
+5. Click **Deploy** / **Save** to apply all secrets to your live Worker.
 
 ---
 
-### Step 6: Configure the Vending Machine Over Wi-Fi (Phone Setup)
+### Step 5: Connect & Pair the Vending Machine
 
-You do not need a computer or app to configure Wi-Fi or your Cloudflare settings on the machine:
+Now that your cloud backend is live, connect the controller to Wi-Fi from your phone and paste your Worker URL and `DEVICE_AUTH_TOKEN` from your computer:
 
-1. Power on the vending controller. On a fresh board (or anytime you hold the XIAO ESP32-C6's **BOOT** button for 2 seconds while powering on/resetting), its built-in yellow user LED (`GPIO15`) **blinks at 1 Hz** and it broadcasts a temporary setup Wi-Fi network named **`VendingSetup-XXXX`**.
+1. Power on the vending controller. On a fresh board (or anytime you hold the XIAO ESP32-C6's **BOOT** button for **6 seconds** while powering on/resetting), its built-in yellow user LED (`GPIO15`) **blinks at 1 Hz** and it broadcasts a temporary setup Wi-Fi network named **`VendingSetup-XXXX`**.
 2. Join **`VendingSetup-XXXX`** from any iPhone or Android phone. A setup page will pop up automatically (if not, open `http://192.168.4.1` in your browser).
-3. Enter:
-   - Your **2.4 GHz Wi-Fi Network Name** and **Password**
-   - Your **Cloudflare Worker URL** (`https://qr-vending-controller.<your-subdomain>.workers.dev`)
-   - **Device ID** (`box1`)
-   - **Device Auth Token** (the exact `DEVICE_AUTH_TOKEN` you set in Step 5)
-4. Tap **Save & Reboot**. Settings are saved to flash, the setup network shuts off completely (zero battery overhead), and the controller connects to your Wi-Fi and Cloudflare Worker.
+3. Enter your **2.4 GHz Wi-Fi Network Name** and **Wi-Fi Password**, then tap **Save & Connect**.
+4. The controller reboots and joins your Wi-Fi network. *(If the Wi-Fi password was mistyped, it automatically falls back to `VendingSetup-XXXX` after 30 seconds.)*
+5. Once connected to your Wi-Fi, the yellow LED **double-blinks every 2 seconds**. On your computer (connected to the same Wi-Fi network), open:
+   ```text
+   http://vending.local
+   ```
+   *(If `.local` doesn't resolve on your network, open the device's IP address from your router instead.)*
+6. Enter:
+   - **Cloudflare Worker URL** (from Step 1)
+   - **Device ID** (`box1`, or your machine's ID)
+   - **Device Auth Token** (paste the exact `DEVICE_AUTH_TOKEN` from Step 4)
+7. Click **Save & Reboot**. Settings are saved to flash, the local setup server and mDNS shut off completely (zero battery overhead, yellow LED turns off), and the controller connects to your Cloudflare Worker in low-power mode.
+8. Wait ~10–15 seconds, then open your live status page to confirm the vending controller is **Online** and reporting its battery voltage:
+   ```text
+   https://qr-vending-controller.<your-subdomain>.workers.dev/status/box1
+   ```
+   *(Bookmark this page on your phone! If the machine is ever locked Out of Service after 2 consecutive empty/jammed vends, refill/unjam it and clear the lockout with `POST /admin/clear-empty/box1` using `Authorization: Bearer <DEVICE_AUTH_TOKEN>`, or run a successful test unlock.)*
 
-> **Battery protection:** If setup mode is left idle for 5 minutes without saving, the controller automatically enters deep sleep to protect the battery.
+> **Battery protection & re-entering setup later:** Stage 1 (captive portal) deep-sleeps after 5 minutes of inactivity, and Stage 2 (`http://vending.local`) deep-sleeps after 15 minutes of inactivity. Once configured, the local web server shuts off completely (port 80 closed). To re-open `http://vending.local` later, hold **BOOT** for **2 seconds** on power-on/reset (LED turns solid ON, then release). To change Wi-Fi via the captive portal, hold **BOOT** for **6 seconds** (LED fast-blinks).
 
 ---
 
-### Step 7: Generate and Print Your Static QR Code
+### Step 6: Generate and Print Your Static QR Code
 
 1. Use any free QR code generator to create a **static URL QR code** pointing to your Worker's payment gate (NOT directly to Stripe):
    ```text
@@ -130,11 +155,6 @@ You do not need a computer or app to configure Wi-Fi or your Cloudflare settings
    ```
 2. Print and affix the QR code to the front of your vending machine.
    - **Why `/pay/box1` instead of Stripe directly?** Before redirecting to Stripe, the Worker checks in real time that the machine is online, recently checked in, has a healthy battery (`>= 10.8V`), is not locked out as empty/jammed (after 2 consecutive failed IR drops), and is not currently in use. If anything is wrong, the customer sees a friendly "Temporarily Out of Service" or "Machine in use" page and is never charged.
-3. Bookmark your live operator status page on your phone:
-   ```text
-   https://qr-vending-controller.<your-subdomain>.workers.dev/status/box1
-   ```
-   *(If the machine is locked Out of Service after 2 consecutive empty/jammed vends, refill/unjam it and clear the lockout with `POST /admin/clear-empty/box1` using `Authorization: Bearer <DEVICE_AUTH_TOKEN>`, or run a successful test unlock.)*
 
 ---
 
@@ -181,7 +201,7 @@ The Worker includes a gated `POST /test/unlock/:deviceId` route that bypasses St
 ### Option 2: Stripe Sandbox / Test Mode (Full End-to-End Including Refunds)
 
 1. Open a **Sandbox** (or toggle **Test mode** ON) in the [Stripe Dashboard](https://dashboard.stripe.com/).
-2. Follow Steps 2 and 3 above inside the Sandbox to create a test Payment Link and Webhook destination (`checkout.session.completed` with **Snapshot** payload style), and set your Cloudflare secrets to the `sk_test_...`, `whsec_...`, and test Payment Link values.
+2. Follow Step 2 above inside the Sandbox to create a test Payment Link, copy the `sk_test_...` API Secret Key, and create a Webhook destination (`checkout.session.completed` with **Snapshot** payload style), updating your Cloudflare secrets to those Sandbox values.
 3. Scan `/pay/box1` and check out with Stripe's test card (`4242 4242 4242 4242`, any future expiry and CVC), or trigger a webhook from the Stripe CLI:
    ```bash
    stripe trigger checkout.session.completed

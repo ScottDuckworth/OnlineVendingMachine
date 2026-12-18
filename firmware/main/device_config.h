@@ -7,11 +7,11 @@
 extern "C" {
 #endif
 
-#define DEVICE_CFG_SSID_MAX      33
-#define DEVICE_CFG_PASS_MAX      65
-#define DEVICE_CFG_WSS_URL_MAX   192
-#define DEVICE_CFG_DEVICE_ID_MAX 48
-#define DEVICE_CFG_TOKEN_MAX     128
+#define DEVICE_CFG_SSID_MAX       33
+#define DEVICE_CFG_PASS_MAX       65
+#define DEVICE_CFG_WSS_URL_MAX    192
+#define DEVICE_CFG_DEVICE_ID_MAX  48
+#define DEVICE_CFG_TOKEN_MAX      128
 
 typedef struct {
     char wifi_ssid[DEVICE_CFG_SSID_MAX];
@@ -21,19 +21,38 @@ typedef struct {
     char auth_token[DEVICE_CFG_TOKEN_MAX];
 } device_config_t;
 
-/**
- * Load runtime configuration from NVS (falling back to customized Kconfig
- * defaults if NVS is empty).
- *
- * Returns true if a valid configuration is ready to connect, or false if the
- * device is unconfigured and should launch the Wi-Fi captive portal.
- */
-bool device_config_load(void);
+typedef enum {
+    DEVICE_CFG_STATE_UNCONFIGURED = 0, /* Needs Captive Portal (missing Wi-Fi) */
+    DEVICE_CFG_STATE_WIFI_ONLY,        /* Has Wi-Fi; needs Cloud config via LAN setup */
+    DEVICE_CFG_STATE_COMPLETE,         /* Ready for normal low-power operation */
+} device_config_state_t;
 
 /**
- * Save configuration to NVS flash and update the active in-memory config.
+ * Load runtime configuration from NVS (falling back to customized Kconfig
+ * defaults if NVS is empty) and return the current provisioning state.
  */
-esp_err_t device_config_save(const device_config_t *cfg);
+device_config_state_t device_config_load(void);
+
+/**
+ * Save Wi-Fi credentials to NVS, preserving any existing cloud settings
+ * (wss_url, device_id, auth_token).
+ */
+esp_err_t device_config_save_wifi(const char *ssid, const char *pass);
+
+/**
+ * Save Cloudflare Worker settings to NVS, preserving existing Wi-Fi credentials.
+ *
+ * If auth_token is NULL or empty, an existing saved auth_token is kept;
+ * if none exists yet, ESP_ERR_INVALID_ARG is returned.
+ */
+esp_err_t device_config_save_cloud(const char *wss_url, const char *device_id,
+                                   const char *auth_token);
+
+/**
+ * Format the 4-hex-character MAC suffix (derived from STA MAC) used for
+ * "VendingSetup-XXXX".
+ */
+void device_config_get_id_suffix(char out[5], bool uppercase);
 
 /**
  * Access the currently loaded runtime configuration.
