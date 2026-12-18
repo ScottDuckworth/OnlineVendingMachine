@@ -149,7 +149,7 @@ Now that your cloud backend is live, connect the controller to Wi-Fi from your p
 
 ### Step 6: Generate and Print Your Static QR Code
 
-1. Use any free QR code generator to create a **static URL QR code** pointing to your Worker's payment gate (NOT directly to Stripe):
+1. Use [QRNovo](https://qrnovo.com/) (or any free static QR code generator) to create a **static URL QR code** pointing to your Worker's payment gate (NOT directly to Stripe):
    ```text
    https://qr-vending-controller.<your-subdomain>.workers.dev/pay/box1
    ```
