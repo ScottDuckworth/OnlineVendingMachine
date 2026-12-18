@@ -12,9 +12,11 @@ Customers scan a static QR code on the machine, pay via Stripe, and turn the han
 
 Click the button below to deploy the `cloud/` Worker to your free Cloudflare account:
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ScottDuckworth/OnlineVendingMachine/tree/main/cloud)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ScottDuckworth/qr-vending-controller/tree/main/cloud)
 
-> **Note:** After deploying, copy your Worker's public URL — it will look like:
+> **Manual Git Import (Cloudflare Dashboard):** If you import this repository manually via **Workers & Pages → Create → Import a repository**, expand **Build configuration** and set **Root directory** to `cloud` (leave **Build command** empty and **Deploy command** as `npx wrangler deploy`).
+
+> **Note:** After deploying, make sure your `workers.dev` route is enabled under **Settings → Domains & Routes** (on a brand-new Cloudflare account, you may need to claim a free `*.workers.dev` subdomain first). Copy your Worker's public URL — it will look like:
 > `https://qr-vending-controller.<your-subdomain>.workers.dev`
 
 ---
