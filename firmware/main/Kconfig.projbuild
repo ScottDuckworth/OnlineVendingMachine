@@ -105,7 +105,7 @@ menu "QR Vending Controller Configuration"
         default y
         help
             Verify physical item drop with an NPN IR break-beam sensor powered
-            via a 2N2222 on GPIO1 (D1) and read on GPIO2 (D2). If the handle is
+            via a 2N2222 on GPIO23 (D5) and read on GPIO19 (D8). If the handle is
             turned without breaking the beam, reports "no_dispense" for automatic refund.
 
     config VENDING_IR_BROKEN_LOW

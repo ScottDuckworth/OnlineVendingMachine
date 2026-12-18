@@ -9,8 +9,8 @@
 #include "esp_timer.h"
 #include "sdkconfig.h"
 
-#define IR_PWR_GPIO             GPIO_NUM_1 /* D1 on XIAO ESP32-C6 (drives 2N2222 base) */
-#define IR_OUT_GPIO             GPIO_NUM_2 /* D2 on XIAO ESP32-C6 (NPN collector + pull-up) */
+#define IR_PWR_GPIO             GPIO_NUM_23 /* D5 on XIAO ESP32-C6 (drives 2N2222 base) */
+#define IR_OUT_GPIO             GPIO_NUM_19 /* D8 on XIAO ESP32-C6 (NPN collector + pull-up) */
 
 #define IR_STABILIZE_US         (20ULL * 1000ULL) /* 20 ms power-on settle */
 #define IR_CHECK_PERIOD_US      (20ULL * 1000ULL) /* 20 ms task-context check while active */

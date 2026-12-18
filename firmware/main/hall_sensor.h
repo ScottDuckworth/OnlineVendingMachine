@@ -10,9 +10,9 @@ typedef void (*hall_rotation_cb_t)(void *user_ctx);
 
 /**
  * Initialize Hall effect sensor GPIO (XIAO ESP32-C6):
- * - GPIO21 (D3): Hall OUT input with internal pull-up (active LOW when magnet present)
+ * - GPIO20 (D9): Hall OUT input with internal pull-up (active LOW when magnet present)
  *
- * Sensor GND is low-side switched via Q1 (2N2222 on GPIO1 / D1) shared with the IR sensor.
+ * Sensor GND is low-side switched via Q1 (2N2222 on GPIO23 / D5) shared with the IR sensor.
  */
 esp_err_t hall_sensor_init(void);
 

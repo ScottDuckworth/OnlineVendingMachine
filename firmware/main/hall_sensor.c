@@ -7,7 +7,7 @@
 #include "esp_timer.h"
 #include "sdkconfig.h"
 
-#define HALL_OUT_GPIO           GPIO_NUM_21 /* D3 on XIAO ESP32-C6 */
+#define HALL_OUT_GPIO           GPIO_NUM_20 /* D9 on XIAO ESP32-C6 */
 
 #define HALL_POLL_PERIOD_MS     10U
 #define HALL_STABILIZE_MS       20U
@@ -124,7 +124,7 @@ esp_err_t hall_sensor_init(void)
     }
 
     s_state = HALL_STATE_IDLE;
-    ESP_LOGI(TAG, "Hall sensor initialized (OUT=GPIO%d pull-up; GND switched via Q1/GPIO1)",
+    ESP_LOGI(TAG, "Hall sensor initialized (OUT=GPIO%d pull-up; GND switched via Q1/GPIO23)",
              HALL_OUT_GPIO);
     return ESP_OK;
 }

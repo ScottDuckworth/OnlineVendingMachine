@@ -180,18 +180,18 @@
 
   <!-- Right Pins on XIAO -->
   <g font-size="11" font-weight="600" text-anchor="end">
-    <!-- D4 (GPIO22) -->
+    <!-- D7 (GPIO17) -->
     <rect x="674" y="236" width="12" height="14" rx="2" fill="#fb923c"/>
-    <text x="666" y="247" fill="#fed7aa">D4 (GPIO22) PWM</text>
-    <!-- D3 (GPIO21) -->
+    <text x="666" y="247" fill="#fed7aa">D7 (GPIO17) PWM</text>
+    <!-- D9 (GPIO20) -->
     <rect x="674" y="385" width="12" height="14" rx="2" fill="#2dd4bf"/>
-    <text x="666" y="396" fill="#99f6e4">D3 (GPIO21) Hall OUT</text>
-    <!-- D1 (GPIO1) -->
+    <text x="666" y="396" fill="#99f6e4">D9 (GPIO20) Hall OUT</text>
+    <!-- D5 (GPIO23) -->
     <rect x="674" y="576" width="12" height="14" rx="2" fill="#a78bfa"/>
-    <text x="666" y="587" fill="#ddd6fe">D1 (GPIO1) SENS PWR</text>
-    <!-- D2 (GPIO2) -->
+    <text x="666" y="587" fill="#ddd6fe">D5 (GPIO23) SENS PWR</text>
+    <!-- D8 (GPIO19) -->
     <rect x="674" y="510" width="12" height="14" rx="2" fill="#a78bfa"/>
-    <text x="666" y="521" fill="#ddd6fe">D2 (GPIO2) IR OUT</text>
+    <text x="666" y="521" fill="#ddd6fe">D8 (GPIO19) IR OUT</text>
   </g>
 
   <!-- XIAO internal notes box -->
@@ -210,8 +210,8 @@
   <polyline points="786,172 786,286 712,286 712,716" fill="none" stroke="#334155" stroke-width="2"/>
   <circle cx="712" cy="716" r="4" fill="#334155"/>
   <text x="804" y="167" font-size="10" font-weight="700" fill="#0f172a">C2</text>
-  <text x="804" y="180" font-size="9.5" fill="#475569">470–1000µF</text>
-  <text x="804" y="191" font-size="9.5" fill="#475569">16V (low ESR)</text>
+  <text x="804" y="180" font-size="9.5" fill="#475569">100 µF / 16V</text>
+  <text x="804" y="191" font-size="9" fill="#64748b">(optional)</text>
 
   <!-- D4184 MOSFET Module -->
   <rect x="868" y="198" width="128" height="82" rx="8" fill="#ffffff" stroke="#ea580c" stroke-width="2"/>
@@ -227,7 +227,7 @@
   <circle cx="932" cy="132" r="4.5" fill="#dc2626"/>
   <line x1="932" y1="132" x2="932" y2="198" stroke="#dc2626" stroke-width="2.5"/>
 
-  <!-- D4 (GPIO22) to D4184 TRIG -->
+  <!-- D7 (GPIO17) to D4184 TRIG -->
   <line x1="686" y1="243" x2="866" y2="243" stroke="#2563eb" stroke-width="2.5" marker-end="url(#arrow-blue)"/>
   <text x="826" y="235" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1e40af">1.5 kHz PWM</text>
 
@@ -266,7 +266,7 @@
   <text x="1005" y="401" text-anchor="middle" font-size="9" fill="#0f766e">GND switched via Q1</text>
   <text x="1112" y="400" text-anchor="end" font-size="9.5" font-weight="700" fill="#334155">GND</text>
 
-  <!-- Hall OUT -> D3 (GPIO21) -->
+  <!-- Hall OUT -> D9 (GPIO20) -->
   <line x1="890" y1="392" x2="688" y2="392" stroke="#0d9488" stroke-width="2.5" marker-end="url(#arrow-teal)"/>
   <text x="790" y="384" text-anchor="middle" font-size="9.5" fill="#0f766e">Internal Pull-Up</text>
   <!-- Hall GND -> Q1 Collector bus (y=582) -->
@@ -296,11 +296,11 @@
   <text x="1070" y="556" text-anchor="middle" font-size="9" font-weight="700" fill="#334155">GND</text>
   <text x="1112" y="556" text-anchor="middle" font-size="9" font-weight="700" fill="#ea580c">VCC</text>
 
-  <!-- IR Receiver OUT -> D2 (GPIO2) -->
+  <!-- IR Receiver OUT -> D8 (GPIO19) -->
   <line x1="898" y1="517" x2="688" y2="517" stroke="#7c3aed" stroke-width="2.5" marker-end="url(#arrow-purple)"/>
   <text x="793" y="509" text-anchor="middle" font-size="9.5" fill="#5b21b6">Internal Pull-Up (LOW = Broken)</text>
 
-  <!-- R3: 1 kOhm base resistor from D1 (GPIO1) to 2N2222 Base -->
+  <!-- R3: 1 kOhm base resistor from D5 (GPIO23) to 2N2222 Base -->
   <line x1="686" y1="583" x2="726" y2="583" stroke="#7c3aed" stroke-width="2.5"/>
   <rect x="726" y="572" width="52" height="22" rx="3" fill="#ffffff" stroke="#0f172a" stroke-width="2"/>
   <text x="752" y="566" text-anchor="middle" font-size="10" font-weight="700" fill="#0f172a">R3: 1 kΩ</text>

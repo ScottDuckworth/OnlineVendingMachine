@@ -179,10 +179,10 @@ Create a single Git repository with the following layout:
 Avoid boot-strapping pins (`GPIO4`, `GPIO5`, `GPIO8`, `GPIO9`, `GPIO15`) for external peripherals. (The on-board `BOOT` button on `GPIO9` is only read as an input at startup to enter Wi-Fi setup mode.)
 
 * **`GPIO0` (`D0`/`A0`, `ADC1_CH0`)**: Battery ADC input (470 kΩ to `VBAT+`, 100 kΩ + 100 nF to `GND`; divider ratio = `5.7`).
-* **`GPIO1` (`D1`/`A1`)**: Shared sensor power-gate (drives **2N2222 `Q1`** base via ~1 kΩ resistor to low-side switch `GND` of the Hall sensor, IR Receiver, and IR Emitter; active HIGH during dispense, LOW during sleep for 0 µA draw).
-* **`GPIO2` (`D2`/`A2`)**: IR break-beam NPN collector output (`GPIO_PULLUP_ENABLE`, active LOW when beam is broken; configurable via `Kconfig`).
-* **`GPIO21` (`D3`)**: Hall effect sensor `OUT` (`GPIO_PULLUP_ENABLE`, active LOW when magnet detected).
-* **`GPIO22` (`D4`)**: Solenoid MOSFET PWM/TRIG output (active HIGH, initialized LOW on boot). *(`GPIO23`/`D5` is free.)*
+* **`GPIO23` (`D5`)**: Shared sensor power-gate (drives **2N2222 `Q1`** base via ~1 kΩ resistor to low-side switch `GND` of the Hall sensor, IR Receiver, and IR Emitter; active HIGH during dispense, LOW during sleep for 0 µA draw).
+* **`GPIO17` (`D7`)**: Solenoid MOSFET PWM/TRIG output (active HIGH, initialized LOW on boot). Console is routed over USB-C Serial/JTAG (`CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y`) so UART0 never uses `GPIO17`.
+* **`GPIO19` (`D8`)**: IR break-beam NPN collector output (`GPIO_PULLUP_ENABLE`, active LOW when beam is broken; configurable via `Kconfig`).
+* **`GPIO20` (`D9`)**: Hall effect sensor `OUT` (`GPIO_PULLUP_ENABLE`, active LOW when magnet detected).
 * **`GPIO3` & `GPIO14` (On-board RF Switch)**: Enable RF switch (`GPIO3` LOW) and select internal ceramic antenna (`GPIO14` LOW, default) or external U.FL antenna (`GPIO14` HIGH, configurable via `Kconfig`).
 
 ### Power Management & Wi-Fi 6 iTWT (`sdkconfig.defaults` + `main.c`)
@@ -203,29 +203,29 @@ Avoid boot-strapping pins (`GPIO4`, `GPIO5`, `GPIO8`, `GPIO9`, `GPIO15`) for ext
 
 * Use ESP-IDF `ledc` peripheral at **1.5 kHz** (10-bit resolution) for compatibility with optoisolated D4184 modules.
 * On `unlock`:
-1. Drive `GPIO22` to **100% duty cycle for 200 ms** (pull-in).
+1. Drive `GPIO17` to **100% duty cycle for 200 ms** (pull-in).
 2. Drop to **30% duty cycle** (hold).
 3. Start an `esp_timer` one-shot safety timer for `timeout_ms` (default 60,000 ms, hard-capped at 65,000 ms).
 
 
-* On completion or timeout: Set PWM duty to `0`, stop timer, drive `GPIO22` LOW.
+* On completion or timeout: Set PWM duty to `0`, stop timer, drive `GPIO17` LOW.
 
 ### Hall Effect Rotation Detection (`hall_sensor.c`)
 
-* Powered via shared `Q1` (`2N2222` on `GPIO1`) at `unlock` start; wait 20 ms for sensor stabilization.
+* Powered via shared `Q1` (`2N2222` on `GPIO23`) at `unlock` start; wait 20 ms for sensor stabilization.
 * Implement a **leave-then-return** state machine (handles a magnet resting at home):
 * If magnet is initially present, require `NO_MAGNET` continuously for >= 100 ms before arming.
 * Once armed, require `MAGNET_DETECTED` continuously for >= 30 ms (debounce) to confirm full handle rotation.
 * Make the mode configurable via `Kconfig` (`HOME_LEAVE_THEN_RETURN` vs `END_OF_TURN_TRIGGER`).
 
 
-* Stop polling immediately once rotation is detected; `Q1` (`GPIO1`) powers off once the dispense completes or times out.
+* Stop polling immediately once rotation is detected; `Q1` (`GPIO23`) powers off once the dispense completes or times out.
 
 ### IR Break-Beam Dispense Verification (`ir_sensor.c`)
 
-* Power on `GPIO1` (`HIGH`, driving the 2N2222) at `unlock` start; wait 20 ms for sensor stabilization, then arm an ISR-safe `GPIO_INTR_ANYEDGE` handler on `GPIO2` (`GPIO_PULLUP_ENABLE`) with a 2 ms minimum break filter so fast-falling items (~8–20 ms) are never missed.
-* Latch beam break at any point during the handle turn. Once the Hall sensor confirms rotation, lock the solenoid immediately; if the IR beam has not broken yet, keep `GPIO1` powered for a configurable post-turn drop window (default `2500 ms` via `Kconfig`).
-* Immediately power off `GPIO1` (`LOW`) on drop confirmation, drop window expiry (`no_dispense`), or 60 s safety timeout.
+* Power on `GPIO23` (`HIGH`, driving the 2N2222) at `unlock` start; wait 20 ms for sensor stabilization, then arm an ISR-safe `GPIO_INTR_ANYEDGE` handler on `GPIO19` (`GPIO_PULLUP_ENABLE`) with a 2 ms minimum break filter so fast-falling items (~8–20 ms) are never missed.
+* Latch beam break at any point during the handle turn. Once the Hall sensor confirms rotation, lock the solenoid immediately; if the IR beam has not broken yet, keep `GPIO23` powered for a configurable post-turn drop window (default `2500 ms` via `Kconfig`).
+* Immediately power off `GPIO23` (`LOW`) on drop confirmation, drop window expiry (`no_dispense`), or 60 s safety timeout.
 
 ### Battery Voltage Sensing (`battery_adc.c`)
 
