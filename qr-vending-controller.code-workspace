@@ -1,0 +1,17 @@
+{
+  "folders": [
+    {
+      "name": "Firmware (ESP-IDF)",
+      "path": "firmware"
+    },
+    {
+      "name": "Cloud",
+      "path": "cloud"
+    },
+    {
+      "name": "Repo Root",
+      "path": "."
+    }
+  ],
+  "settings": {}
+}
