@@ -561,6 +561,11 @@ export class DeviceDurableObject extends DurableObject<Env> {
     try {
       activeSocket.send(unlockPayload);
     } catch {
+      try {
+        activeSocket.close(1011, "send_failed");
+      } catch {
+        // Ignore already-closed socket
+      }
       this.ctx.storage.sql.exec(
         "UPDATE events SET state = 'refunded_no_ack' WHERE event_id = ?",
         eventId
