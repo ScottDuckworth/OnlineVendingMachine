@@ -6,12 +6,14 @@
 #include "captive_portal.h"
 #include "device_config.h"
 #include "driver/gpio.h"
+#include "driver/usb_serial_jtag.h"
 #include "esp_attr.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
 #include "esp_pm.h"
+#include "esp_sleep.h"
 #include "esp_system.h"
 #include "esp_wifi.h"
 #if CONFIG_SOC_WIFI_HE_SUPPORT
@@ -19,6 +21,8 @@
 #endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "hall_sensor.h"
 #include "ir_sensor.h"
 #include "local_setup.h"
@@ -33,17 +37,24 @@
 #define SETUP_LOCAL_HOLD_MS          2000        /* 2s hold -> Stage 2 Local Setup Mode */
 #define SETUP_PORTAL_HOLD_MS         6000        /* 6s hold -> Stage 1 Captive Portal */
 #define SETUP_WIFI_CONNECT_TIMEOUT_MS 30000      /* 30s fallback to Captive Portal in setup mode */
+#define USB_DETECT_WINDOW_MS         1500        /* Wait up to 1.5s for USB host enumeration on boot */
+#define USB_POLL_INTERVAL_MS         2000        /* Check every 2s while USB is connected */
 #define RF_SWITCH_EN_GPIO            GPIO_NUM_3  /* XIAO ESP32-C6 RF switch power enable (LOW = enabled) */
 #define RF_ANT_SELECT_GPIO           GPIO_NUM_14 /* XIAO ESP32-C6 antenna select (LOW = internal, HIGH = U.FL) */
-#define RTC_FORCE_PORTAL_MAGIC       0x56454E44U /* "VEND" */
+#define RTC_FORCE_PORTAL_MAGIC       0x56454E44U /* "VEND" -> Stage 1 Captive Portal */
+#define RTC_FORCE_LOCAL_SETUP_MAGIC  0x56454E4CU /* "VENL" -> Stage 2 Local Setup */
 
 static const char *TAG = "vending_main";
 
 static EventGroupHandle_t s_wifi_event_group = NULL;
+static SemaphoreHandle_t s_boot_btn_sem = NULL;
+#if CONFIG_PM_ENABLE
+static esp_pm_lock_handle_t s_usb_pm_lock = NULL;
+#endif
 static bool s_enable_itwt_on_ip = false;
 
-/* Survives esp_restart() so a failed Wi-Fi connect in setup mode cleanly enters Captive Portal */
-static RTC_NOINIT_ATTR uint32_t s_rtc_force_portal_magic;
+/* Survives esp_restart() so runtime BOOT holds or Wi-Fi timeouts cleanly enter setup mode */
+static RTC_NOINIT_ATTR uint32_t s_rtc_boot_action_magic;
 
 typedef enum {
     BOOT_ACTION_NONE = 0,
@@ -118,17 +129,8 @@ static void init_xiao_c6_rf_switch(void)
 #endif
 }
 
-static boot_action_t check_boot_button_action(void)
+static boot_action_t measure_boot_button_hold(void)
 {
-    gpio_config_t btn_cfg = {
-        .pin_bit_mask = (1ULL << SETUP_BUTTON_GPIO),
-        .mode = GPIO_MODE_INPUT,
-        .pull_up_en = GPIO_PULLUP_ENABLE,
-        .pull_down_en = GPIO_PULLDOWN_DISABLE,
-        .intr_type = GPIO_INTR_DISABLE,
-    };
-    gpio_config(&btn_cfg);
-
     if (gpio_get_level(SETUP_BUTTON_GPIO) != 0) {
         return BOOT_ACTION_NONE;
     }
@@ -167,6 +169,70 @@ static boot_action_t check_boot_button_action(void)
     }
     gpio_set_level(XIAO_USER_LED_GPIO, 1);
     return BOOT_ACTION_CAPTIVE_PORTAL;
+}
+
+static void IRAM_ATTR boot_button_isr(void *arg)
+{
+    (void)arg;
+    BaseType_t higher_prio_woken = pdFALSE;
+    if (s_boot_btn_sem != NULL) {
+        xSemaphoreGiveFromISR(s_boot_btn_sem, &higher_prio_woken);
+    }
+    if (higher_prio_woken) {
+        portYIELD_FROM_ISR();
+    }
+}
+
+static void boot_button_monitor_task(void *arg)
+{
+    (void)arg;
+    while (true) {
+        if (xSemaphoreTake(s_boot_btn_sem, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+        boot_action_t action = measure_boot_button_hold();
+        if (action == BOOT_ACTION_LOCAL_SETUP) {
+            ESP_LOGI(TAG, "Rebooting into Stage 2 Local Setup (http://vending.local)...");
+            s_rtc_boot_action_magic = RTC_FORCE_LOCAL_SETUP_MAGIC;
+            esp_restart();
+        } else if (action == BOOT_ACTION_CAPTIVE_PORTAL) {
+            ESP_LOGI(TAG, "Rebooting into Stage 1 Wi-Fi Captive Portal...");
+            s_rtc_boot_action_magic = RTC_FORCE_PORTAL_MAGIC;
+            esp_restart();
+        }
+    }
+}
+
+static void start_boot_button_monitor(void)
+{
+    s_boot_btn_sem = xSemaphoreCreateBinary();
+    if (s_boot_btn_sem == NULL) {
+        return;
+    }
+
+    gpio_config_t btn_cfg = {
+        .pin_bit_mask = (1ULL << SETUP_BUTTON_GPIO),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_NEGEDGE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&btn_cfg));
+
+    /* Allow pressing BOOT (GPIO9 LOW) to wake the ESP32-C6 from Automatic Light Sleep */
+    esp_err_t wake_err = gpio_wakeup_enable(SETUP_BUTTON_GPIO, GPIO_INTR_LOW_LEVEL);
+    if (wake_err == ESP_OK) {
+        esp_sleep_enable_gpio_wakeup();
+    }
+
+    esp_err_t isr_err = gpio_install_isr_service(0);
+    if (isr_err != ESP_OK && isr_err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "gpio_install_isr_service failed: %s", esp_err_to_name(isr_err));
+        return;
+    }
+    ESP_ERROR_CHECK(gpio_isr_handler_add(SETUP_BUTTON_GPIO, boot_button_isr, NULL));
+
+    xTaskCreate(boot_button_monitor_task, "boot_btn_mon", 2560, NULL, 3, NULL);
 }
 
 static void wifi_event_handler(void *arg, esp_event_base_t event_base,
@@ -237,6 +303,48 @@ static void init_power_management(void)
     }
 #endif
 }
+
+#if CONFIG_PM_ENABLE
+static void usb_sleep_guard_task(void *arg)
+{
+    (void)arg;
+    bool usb_seen = false;
+    for (int elapsed = 0; elapsed < USB_DETECT_WINDOW_MS; elapsed += 100) {
+        if (usb_serial_jtag_is_connected()) {
+            usb_seen = true;
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+
+    if (usb_seen) {
+        ESP_LOGI(TAG, "USB Serial/JTAG host detected — Automatic Light Sleep paused until USB disconnects");
+        while (usb_serial_jtag_is_connected()) {
+            vTaskDelay(pdMS_TO_TICKS(USB_POLL_INTERVAL_MS));
+        }
+        ESP_LOGI(TAG, "USB host disconnected — Automatic Light Sleep enabled");
+    }
+
+    if (s_usb_pm_lock != NULL) {
+        esp_pm_lock_release(s_usb_pm_lock);
+    }
+    vTaskDelete(NULL);
+}
+
+static void start_usb_sleep_guard(void)
+{
+    if (esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "usb_host", &s_usb_pm_lock) != ESP_OK) {
+        s_usb_pm_lock = NULL;
+        return;
+    }
+    if (esp_pm_lock_acquire(s_usb_pm_lock) != ESP_OK) {
+        return;
+    }
+    if (xTaskCreate(usb_sleep_guard_task, "usb_pm_guard", 2560, NULL, 2, NULL) != pdPASS) {
+        esp_pm_lock_release(s_usb_pm_lock);
+    }
+}
+#endif
 
 static void init_wifi_sta(const device_config_t *dev_cfg, bool enable_itwt)
 {
@@ -310,19 +418,22 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(ret);
 
-    /* 3. Check one-shot RTC fallback flag (from a failed Wi-Fi connect in setup mode) */
-    bool force_portal = (esp_reset_reason() == ESP_RST_SW &&
-                         s_rtc_force_portal_magic == RTC_FORCE_PORTAL_MAGIC);
-    s_rtc_force_portal_magic = 0;
+    /* 3. Check one-shot RTC boot action (from runtime BOOT button hold or Wi-Fi setup fallback) */
+    boot_action_t boot_action = BOOT_ACTION_NONE;
+    if (esp_reset_reason() == ESP_RST_SW) {
+        if (s_rtc_boot_action_magic == RTC_FORCE_PORTAL_MAGIC) {
+            boot_action = BOOT_ACTION_CAPTIVE_PORTAL;
+        } else if (s_rtc_boot_action_magic == RTC_FORCE_LOCAL_SETUP_MAGIC) {
+            boot_action = BOOT_ACTION_LOCAL_SETUP;
+        }
+    }
+    s_rtc_boot_action_magic = 0;
 
-    /* 4. Load runtime config state and check BOOT button gesture */
+    /* 4. Load runtime config state */
     device_config_state_t cfg_state = device_config_load();
-    boot_action_t boot_action = force_portal ? BOOT_ACTION_CAPTIVE_PORTAL
-                                             : check_boot_button_action();
 
     /* Stage 1: Wi-Fi Captive Portal */
-    if (force_portal ||
-        cfg_state == DEVICE_CFG_STATE_UNCONFIGURED ||
+    if (cfg_state == DEVICE_CFG_STATE_UNCONFIGURED ||
         boot_action == BOOT_ACTION_CAPTIVE_PORTAL) {
         ESP_LOGI(TAG, "Entering Stage 1: Wi-Fi Captive Portal setup mode");
         captive_portal_run();
@@ -331,7 +442,7 @@ void app_main(void)
 
     const device_config_t *dev_cfg = device_config_get();
 
-    /* Stage 2: Password-Protected Local Setup Page on LAN */
+    /* Stage 2: Local Setup Page on LAN */
     if (cfg_state == DEVICE_CFG_STATE_WIFI_ONLY || boot_action == BOOT_ACTION_LOCAL_SETUP) {
         ESP_LOGI(TAG, "Entering Stage 2: Connecting to Wi-Fi (SSID=%s) for local setup...",
                  dev_cfg->wifi_ssid);
@@ -347,7 +458,7 @@ void app_main(void)
         if ((bits & WIFI_CONNECTED_BIT) == 0) {
             ESP_LOGW(TAG, "Wi-Fi connection timed out after %d s — falling back to Captive Portal",
                      SETUP_WIFI_CONNECT_TIMEOUT_MS / 1000);
-            s_rtc_force_portal_magic = RTC_FORCE_PORTAL_MAGIC;
+            s_rtc_boot_action_magic = RTC_FORCE_PORTAL_MAGIC;
             esp_restart();
             return;
         }
@@ -357,6 +468,11 @@ void app_main(void)
     }
 
     /* Normal Low-Power Mode (Stage 2 HTTP server & mDNS are completely off) */
+    start_boot_button_monitor();
+#if CONFIG_PM_ENABLE
+    /* Hold NO_LIGHT_SLEEP while checking for a USB host (runs in parallel with Wi-Fi connect) */
+    start_usb_sleep_guard();
+#endif
     init_power_management();
     init_wifi_sta(dev_cfg, true);
     ESP_LOGI(TAG, "Waiting for Wi-Fi connection (SSID=%s)...", dev_cfg->wifi_ssid);

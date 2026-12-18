@@ -238,8 +238,8 @@ Avoid boot-strapping pins (`GPIO4`, `GPIO5`, `GPIO8`, `GPIO9`, `GPIO15`) for ext
 ### Runtime Configuration & Two-Stage Setup (`device_config.c`, `captive_portal.c`, `local_setup.c`)
 
 * Store `wifi_ssid`, `wifi_pass`, `wss_url`, `device_id`, and `auth_token` in NVS flash (`vending_cfg`), with customized `Kconfig` values as optional fallback.
-* **Stage 1 (Captive Portal):** If unconfigured or if the on-board `BOOT` button (`GPIO9`) is held for 6 seconds on boot, start a temporary open SoftAP (`VendingSetup-XXXX`, 1 Hz LED blink) with a DNS captive portal at `http://192.168.4.1` collecting only Wi-Fi credentials (5-minute idle timeout → deep sleep).
-* **Stage 2 (Local Setup Server):** Once Wi-Fi is saved (or if `BOOT` is held for 2 seconds on boot), connect to Wi-Fi STA (falling back to Stage 1 if connection fails after 30 s), advertise `http://vending.local` via mDNS, and serve a temporary local setup page (double-blink LED, 15-minute idle timeout → deep sleep) to configure `wss_url`, `device_id`, and `auth_token`.
+* **Stage 1 (Captive Portal):** If unconfigured or if the on-board `BOOT` button (`GPIO9`) is held for 6 seconds while running, start a temporary open SoftAP (`VendingSetup-XXXX`, 1 Hz LED blink) with a DNS captive portal at `http://192.168.4.1` collecting only Wi-Fi credentials (5-minute idle timeout → deep sleep).
+* **Stage 2 (Local Setup Server):** Once Wi-Fi is saved (or if `BOOT` is held for 2 seconds while running), connect to Wi-Fi STA (falling back to Stage 1 if connection fails after 30 s), advertise `http://vending.local` via mDNS, and serve a temporary local setup page (double-blink LED, 15-minute idle timeout → deep sleep) to configure `wss_url`, `device_id`, and `auth_token`.
 * On cloud save: persist to NVS and reboot into normal low-power STA + iTWT mode with HTTP server and mDNS completely off (0 µA overhead).
 
 ### WebSocket Client (`ws_client.c`)

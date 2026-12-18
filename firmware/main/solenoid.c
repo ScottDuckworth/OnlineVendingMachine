@@ -3,16 +3,18 @@
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "esp_log.h"
+#include "esp_pm.h"
 #include "esp_timer.h"
+#include "sdkconfig.h"
 
 #define SOLENOID_GPIO               GPIO_NUM_17 /* D7 on XIAO ESP32-C6 */
 #define SOLENOID_LEDC_MODE          LEDC_LOW_SPEED_MODE
 #define SOLENOID_LEDC_TIMER         LEDC_TIMER_0
 #define SOLENOID_LEDC_CHANNEL       LEDC_CHANNEL_0
-#define SOLENOID_PWM_FREQ_HZ        1500
+#define SOLENOID_PWM_FREQ_HZ        CONFIG_VENDING_SOLENOID_PWM_FREQ_HZ
 #define SOLENOID_PWM_RES            LEDC_TIMER_10_BIT
 #define SOLENOID_DUTY_MAX           ((1U << 10) - 1U) /* 1023 (~100%) */
-#define SOLENOID_DUTY_HOLD          ((SOLENOID_DUTY_MAX * 30U) / 100U) /* 30% */
+#define SOLENOID_DUTY_HOLD          ((SOLENOID_DUTY_MAX * (uint32_t)CONFIG_VENDING_SOLENOID_HOLD_DUTY_PCT) / 100U)
 
 #define SOLENOID_PULLIN_MS          200U
 #define SOLENOID_DEFAULT_TIMEOUT_MS 60000U
@@ -22,6 +24,10 @@ static const char *TAG = "solenoid";
 
 static esp_timer_handle_t s_pullin_timer = NULL;
 static esp_timer_handle_t s_safety_timer = NULL;
+#if CONFIG_PM_ENABLE
+static esp_pm_lock_handle_t s_pm_lock = NULL;
+static bool s_pm_lock_held = false;
+#endif
 static volatile bool s_active = false;
 static int64_t s_last_off_us = -1;
 static solenoid_timeout_cb_t s_timeout_cb = NULL;
@@ -35,7 +41,7 @@ static void pullin_timer_cb(void *arg)
     }
     ledc_set_duty(SOLENOID_LEDC_MODE, SOLENOID_LEDC_CHANNEL, SOLENOID_DUTY_HOLD);
     ledc_update_duty(SOLENOID_LEDC_MODE, SOLENOID_LEDC_CHANNEL);
-    ESP_LOGI(TAG, "Solenoid transitioned to 30%% hold PWM");
+    ESP_LOGI(TAG, "Solenoid transitioned to %d%% hold PWM", CONFIG_VENDING_SOLENOID_HOLD_DUTY_PCT);
 }
 
 static void safety_timer_cb(void *arg)
@@ -73,7 +79,7 @@ esp_err_t solenoid_init(void)
         .duty_resolution = SOLENOID_PWM_RES,
         .timer_num = SOLENOID_LEDC_TIMER,
         .freq_hz = SOLENOID_PWM_FREQ_HZ,
-        .clk_cfg = LEDC_AUTO_CLK,
+        .clk_cfg = LEDC_USE_XTAL_CLK,
     };
     err = ledc_timer_config(&timer_cfg);
     if (err != ESP_OK) {
@@ -119,9 +125,17 @@ esp_err_t solenoid_init(void)
         return err;
     }
 
+#if CONFIG_PM_ENABLE
+    err = esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "solenoid_pwm", &s_pm_lock);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "esp_pm_lock_create failed: %s", esp_err_to_name(err));
+    }
+#endif
+
     s_active = false;
     s_last_off_us = -1;
-    ESP_LOGI(TAG, "Solenoid initialized on GPIO%d (1.5 kHz LEDC, LOW)", SOLENOID_GPIO);
+    ESP_LOGI(TAG, "Solenoid initialized on GPIO%d (%d Hz LEDC, %d%% hold, LOW)",
+             SOLENOID_GPIO, SOLENOID_PWM_FREQ_HZ, CONFIG_VENDING_SOLENOID_HOLD_DUTY_PCT);
     return ESP_OK;
 }
 
@@ -144,6 +158,15 @@ esp_err_t solenoid_unlock(uint32_t timeout_ms, solenoid_timeout_cb_t on_timeout,
     s_timeout_cb = on_timeout;
     s_timeout_ctx = user_ctx;
     s_active = true;
+
+#if CONFIG_PM_ENABLE
+    /* Keep XTAL/LEDC running cleanly throughout pull-in and hold PWM */
+    if (s_pm_lock != NULL && !s_pm_lock_held) {
+        if (esp_pm_lock_acquire(s_pm_lock) == ESP_OK) {
+            s_pm_lock_held = true;
+        }
+    }
+#endif
 
     /* 1. Pull-in at 100% duty for 200 ms */
     ledc_set_duty(SOLENOID_LEDC_MODE, SOLENOID_LEDC_CHANNEL, SOLENOID_DUTY_MAX);
@@ -186,6 +209,13 @@ void solenoid_lock(void)
     s_active = false;
     s_timeout_cb = NULL;
     s_timeout_ctx = NULL;
+
+#if CONFIG_PM_ENABLE
+    if (s_pm_lock != NULL && s_pm_lock_held) {
+        esp_pm_lock_release(s_pm_lock);
+        s_pm_lock_held = false;
+    }
+#endif
 }
 
 bool solenoid_is_active(void)

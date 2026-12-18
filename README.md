@@ -123,7 +123,7 @@ This signing secret lets the Worker verify that incoming payment notifications g
 
 Now that your cloud backend is live, connect the controller to Wi-Fi from your phone and paste your Worker URL and `DEVICE_AUTH_TOKEN` from your computer:
 
-1. Power on the vending controller. On a fresh board (or anytime you hold the XIAO ESP32-C6's **BOOT** button for **6 seconds** while powering on/resetting), its built-in yellow user LED (`GPIO15`) **blinks at 1 Hz** and it broadcasts a temporary setup Wi-Fi network named **`VendingSetup-XXXX`**.
+1. Power on the vending controller. On a fresh board (or anytime while running, by holding the XIAO ESP32-C6's **`B` (BOOT)** button for **6 seconds** until the LED fast-blinks), its built-in yellow user LED (`GPIO15`) **blinks at 1 Hz** and it broadcasts a temporary setup Wi-Fi network named **`VendingSetup-XXXX`**.
 2. Join **`VendingSetup-XXXX`** from any iPhone or Android phone. A setup page will pop up automatically (if not, open `http://192.168.4.1` in your browser).
 3. Enter your **2.4 GHz Wi-Fi Network Name** and **Wi-Fi Password**, then tap **Save & Connect**.
 4. The controller reboots and joins your Wi-Fi network. *(If the Wi-Fi password was mistyped, it automatically falls back to `VendingSetup-XXXX` after 30 seconds.)*
@@ -143,7 +143,7 @@ Now that your cloud backend is live, connect the controller to Wi-Fi from your p
    ```
    *(Bookmark this page on your phone! If the machine is ever locked Out of Service after 2 consecutive empty/jammed vends, refill/unjam it and clear the lockout with `POST /admin/clear-empty/box1` using `Authorization: Bearer <DEVICE_AUTH_TOKEN>`, or run a successful test unlock.)*
 
-> **Battery protection & re-entering setup later:** Stage 1 (captive portal) deep-sleeps after 5 minutes of inactivity, and Stage 2 (`http://vending.local`) deep-sleeps after 15 minutes of inactivity. Once configured, the local web server shuts off completely (port 80 closed). To re-open `http://vending.local` later, hold **BOOT** for **2 seconds** on power-on/reset (LED turns solid ON, then release). To change Wi-Fi via the captive portal, hold **BOOT** for **6 seconds** (LED fast-blinks).
+> **Battery protection & re-entering setup later:** Stage 1 (captive portal) deep-sleeps after 5 minutes of inactivity, and Stage 2 (`http://vending.local`) deep-sleeps after 15 minutes of inactivity. Once configured, the local web server shuts off completely (port 80 closed). Anytime while the controller is powered on, hold **`B` (BOOT)** for **2 seconds** (yellow LED turns solid ON, then release) to reboot into `http://vending.local`, or hold **`B` (BOOT)** for **6 seconds** (yellow LED fast-blinks) to reboot into `VendingSetup-XXXX` to change Wi-Fi.
 
 ---
 

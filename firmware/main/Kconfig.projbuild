@@ -126,4 +126,20 @@ menu "QR Vending Controller Configuration"
             How long (in ms) to keep the IR sensor powered after the Hall sensor
             confirms handle rotation if no item has crossed the beam yet.
 
+    config VENDING_SOLENOID_PWM_FREQ_HZ
+        int "Solenoid Hold PWM Frequency (Hz)"
+        default 1500
+        range 100 5000
+        help
+            LEDC PWM frequency for solenoid hit-and-hold drive (default 1500 Hz).
+            Lower to 300-500 Hz if your optoisolated MOSFET module is sluggish.
+
+    config VENDING_SOLENOID_HOLD_DUTY_PCT
+        int "Solenoid Hold PWM Duty Cycle (%)"
+        default 30
+        range 10 100
+        help
+            Percentage duty cycle applied after the 200 ms 100% pull-in pulse.
+            Verify the solenoid stays held at your low-battery cutoff (10.8 V).
+
 endmenu
