@@ -10,14 +10,27 @@ Customers scan a static QR code on the machine, pay via Stripe, and turn the han
 
 ### Step 1: Deploy the Cloud Backend to Cloudflare
 
-Click the button below to deploy the `cloud/` Worker to your free Cloudflare account:
+Deploy the `cloud/` Worker directly to a free [Cloudflare account](https://dash.cloudflare.com/sign-up) using Wrangler (no GitHub account required — you only need [Node.js](https://nodejs.org/) installed on the computer running the deploy):
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/ScottDuckworth/qr-vending-controller/tree/main/cloud)
+1. Open a terminal in the `cloud/` folder and install dependencies:
+   ```bash
+   cd cloud
+   npm install
+   ```
+2. Sign in to the target Cloudflare account (this opens a browser window to authorize Wrangler):
+   ```bash
+   npx wrangler login
+   ```
+   *(If you are deploying to a friend's or another operator's Cloudflare account from a computer you've already logged into, run `npx wrangler logout` first, then `npx wrangler login`, and confirm the active account with `npx wrangler whoami`.)*
+3. Deploy the Worker and its SQLite Durable Object:
+   ```bash
+   npm run deploy
+   ```
+   *(On a brand-new Cloudflare account, Wrangler will prompt you to choose a free `*.workers.dev` subdomain on the first deploy.)*
+4. Copy the live Worker URL printed at the end — it will look like:
+   `https://qr-vending-controller.<your-subdomain>.workers.dev`
 
-> **Manual Git Import (Cloudflare Dashboard):** If you import this repository manually via **Workers & Pages → Create → Import a repository**, expand **Build configuration** and set **Root directory** to `cloud` (leave **Build command** empty and **Deploy command** as `npx wrangler deploy`).
-
-> **Note:** After deploying, make sure your `workers.dev` route is enabled under **Settings → Domains & Routes** (on a brand-new Cloudflare account, you may need to claim a free `*.workers.dev` subdomain first). Copy your Worker's public URL — it will look like:
-> `https://qr-vending-controller.<your-subdomain>.workers.dev`
+> **Windows PowerShell note:** If PowerShell reports that `running scripts is disabled on this system`, use `npm.cmd` and `npx.cmd` instead (for example, `npm.cmd install`, `npx.cmd wrangler login`, and `npm.cmd run deploy`).
 
 ---
 
