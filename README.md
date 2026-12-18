@@ -37,8 +37,13 @@ Deploy the `cloud/` Worker directly to a free [Cloudflare account](https://dash.
 ### Step 2: Create a Stripe Payment Link
 
 1. Sign in to the [Stripe Dashboard](https://dashboard.stripe.com/).
-2. Go to **Products** → **+ Add product**, set your item name and price, and save.
-3. Go to **Payment Links** → **+ New**, select your product, and create the link.
+   - *(If Stripe asks "How do you want to accept payments?", select **Shareable payment links**, leave **Invoices** unchecked, and click **Save**.)*
+   - *(Use a **Sandbox** while testing, or your **Live** account when ready to accept real payments.)*
+2. In the left sidebar, go to **Product catalog** → **+ Add product**, set your item name and price, and save.
+3. Create a Payment Link for your product (any of these work):
+   - Open your product, find the price row under **Pricing**, and click **`...`** on the far right of that price row → **Create payment link**; **or**
+   - Click the purple **`+`** button in the top-right corner → **Payment link** and select your product; **or**
+   - Type `Payment links` in the top search bar and click **+ New**.
 4. *(Optional, for multiple machines)* Under **Metadata**, add `deviceId` = `box1` (if omitted, the backend uses `DEFAULT_DEVICE_ID`, which defaults to `box1`).
 5. Copy the Payment Link URL (it starts with `https://buy.stripe.com/...`).
 
@@ -46,16 +51,23 @@ Deploy the `cloud/` Worker directly to a free [Cloudflare account](https://dash.
 
 ### Step 3: Configure the Stripe Webhook
 
-1. In the Stripe Dashboard, go to **Developers** → **Webhooks** → **+ Add endpoint**.
-2. Set **Endpoint URL** to:
-   ```text
-   https://qr-vending-controller.<your-subdomain>.workers.dev/webhook/stripe
-   ```
-3. Under **Select events to listen to**, check:
-   - `checkout.session.completed`
-4. Click **Add endpoint**.
-5. Open the newly created webhook, click **Reveal** under **Signing secret**, and copy the `whsec_...` value.
-6. Also go to **Developers** → **API keys** and copy your **Secret key** (`sk_live_...` for production or `sk_test_...` for testing).
+1. In the Stripe Dashboard, click **Developers** (bottom-left) or search for **Webhooks** in the top search bar to open **Workbench → Webhooks**, then click **+ Add destination**.
+2. Configure the event destination:
+   - **Event destination scope:** **Your account**
+   - **Payload style:** **Snapshot** *(important — do **not** select **Thin**; the Worker expects the full snapshot event payload)*
+   - **Events:** Search for and check **`checkout.session.completed`**
+   - Click **Continue**.
+3. Under **Destination type**, select **Webhook endpoint** and click **Continue**.
+4. Fill in the destination details:
+   - **Destination name:** any descriptive label (e.g., `QR Vending Controller`)
+   - **Endpoint URL:**
+     ```text
+     https://qr-vending-controller.<your-subdomain>.workers.dev/webhook/stripe
+     ```
+   - **Description:** *(optional)* e.g., `Unlocks vending machine on checkout.session.completed`
+   - Leave **Activate destination** checked and click **Create destination**.
+5. On the destination details page (right side under **Signing secret**), click the **eye icon** to reveal and copy the `whsec_...` value.
+6. Copy your **Secret key** (`sk_live_...` for production or `sk_test_...` for Sandbox/testing) from the **API keys** card on the **Home** page (or **Developers → API keys**). *(You do not need the Publishable key `pk_...`.)*
 
 ---
 
@@ -166,10 +178,10 @@ The Worker includes a gated `POST /test/unlock/:deviceId` route that bypasses St
      ```
 3. **Important:** Remove `ENABLE_TEST_UNLOCK` (or set it to `false`) once bench testing is complete. When disabled, the route returns `404 Not Found`.
 
-### Option 2: Stripe Test Mode (Full End-to-End Including Refunds)
+### Option 2: Stripe Sandbox / Test Mode (Full End-to-End Including Refunds)
 
-1. Toggle **Test mode** ON in the [Stripe Dashboard](https://dashboard.stripe.com/).
-2. Create a Test Payment Link and Test Webhook (`checkout.session.completed`), and temporarily set your Cloudflare secrets to the `sk_test_...`, `whsec_...`, and test Payment Link values.
+1. Open a **Sandbox** (or toggle **Test mode** ON) in the [Stripe Dashboard](https://dashboard.stripe.com/).
+2. Follow Steps 2 and 3 above inside the Sandbox to create a test Payment Link and Webhook destination (`checkout.session.completed` with **Snapshot** payload style), and set your Cloudflare secrets to the `sk_test_...`, `whsec_...`, and test Payment Link values.
 3. Scan `/pay/box1` and check out with Stripe's test card (`4242 4242 4242 4242`, any future expiry and CVC), or trigger a webhook from the Stripe CLI:
    ```bash
    stripe trigger checkout.session.completed
