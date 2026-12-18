@@ -275,6 +275,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
         ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
         ESP_LOGI(TAG, "Got IP: " IPSTR, IP2STR(&event->ip_info.ip));
         xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
+        ws_client_on_wifi_connected();
 #if CONFIG_SOC_WIFI_HE_SUPPORT && CONFIG_VENDING_ITWT_ENABLE
         if (s_enable_itwt_on_ip) {
             start_itwt_negotiation();

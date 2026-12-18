@@ -127,6 +127,8 @@ static void telemetry_timer_cb(void *arg)
     }
 }
 
+static void schedule_reconnect(void);
+
 static void reconnect_timer_cb(void *arg)
 {
     (void)arg;
@@ -135,6 +137,7 @@ static void reconnect_timer_cb(void *arg)
         esp_err_t err = esp_websocket_client_start(s_client);
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "Reconnect start returned %s", esp_err_to_name(err));
+            schedule_reconnect();
         }
     }
 }
@@ -565,4 +568,15 @@ esp_err_t ws_client_start(void)
 
     ESP_LOGI(TAG, "Starting WebSocket client -> %s", s_uri_buf);
     return esp_websocket_client_start(s_client);
+}
+
+void ws_client_on_wifi_connected(void)
+{
+    if (s_client == NULL || s_connected || s_reconnect_timer == NULL) {
+        return;
+    }
+    ESP_LOGI(TAG, "Wi-Fi online — triggering immediate WebSocket connect");
+    s_reconnect_backoff_ms = WS_RECONNECT_MIN_MS;
+    esp_timer_stop(s_reconnect_timer);
+    esp_timer_start_once(s_reconnect_timer, 100ULL * 1000ULL); /* 100 ms */
 }

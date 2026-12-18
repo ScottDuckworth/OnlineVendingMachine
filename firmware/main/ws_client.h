@@ -14,6 +14,12 @@ extern "C" {
 esp_err_t ws_client_start(void);
 
 /**
+ * Notify the WebSocket client that Wi-Fi has come online (IP obtained).
+ * Resets reconnect backoff and triggers an immediate connect if not already connected.
+ */
+void ws_client_on_wifi_connected(void);
+
+/**
  * Temporarily suspend Wi-Fi 6 iTWT during an active dispense for minimal latency.
  * Implemented in main.c; no-op when iTWT is not active.
  */
